@@ -47,6 +47,34 @@ onRecordAfterDeleteSuccess((e) => {
   return e.next()
 }, "vouchers")
 
+onRecordCreateRequest((e) => {
+  // Owner always comes from the session; a superuser (admin UI, tests) may set it explicitly.
+  if (e.auth && e.auth.collection().name === "users") e.record.set("owner", e.auth.id)
+  if (!["shared", "private"].includes(e.record.getString("visibility"))) e.record.set("visibility", "shared")
+  return e.next()
+}, "warranties")
+
+onRecordAfterCreateSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).sync(e.app, "warranty", e.record) } catch (err) {
+    e.app.logger().error("deadlines sync failed", "type", "warranty", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "warranties")
+
+onRecordAfterUpdateSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).sync(e.app, "warranty", e.record) } catch (err) {
+    e.app.logger().error("deadlines sync failed", "type", "warranty", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "warranties")
+
+onRecordAfterDeleteSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).remove(e.app, "warranty", e.record.id) } catch (err) {
+    e.app.logger().error("deadlines remove failed", "type", "warranty", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "warranties")
+
 // ---------- Extraction ----------
 
 routerAdd("POST", "/api/extract", (e) => require(`${__hooks}/lib/extract.js`).handle(e), $apis.requireAuth("users"))
@@ -116,6 +144,7 @@ routerAdd("GET", "/api/internal/stats", (e) => {
     voucher_balance: Math.round(balance * 100) / 100,
     voucher_usage: count("voucher_usage"),
     voucher_owner_visibility: owners,
+    warranties: count("warranties"),
     deadlines: count("deadlines"),
     deadlines_open: count("deadlines", $dbx.hashExp({ status: "open" })),
     alert_log: count("alert_log"),
@@ -139,6 +168,7 @@ routerAdd("GET", "/api/export", (e) => {
     exported_at: new DateTime().string(),
     vouchers,
     voucher_usage: usage,
+    warranties: e.app.findRecordsByFilter("warranties", filter, "created", 100000, 0, { viewer: e.auth.id }),
     alert_rules: e.app.findAllRecords("alert_rules"),
   })
 }, $apis.requireAuth("users"))

@@ -21,5 +21,9 @@ try {
   return fail("gemini returned invalid json")
 }
 
-out.vouchers = Array.isArray(out.vouchers) ? out.vouchers : []
+if (!out.module) {
+  // Extraction output: PocketBase reads `items`; `vouchers` stays for the voucher shape.
+  out.items = Array.isArray(out.items) ? out.items : Array.isArray(out.vouchers) ? out.vouchers : []
+  if (Array.isArray(out.vouchers)) out.vouchers = out.items
+}
 return [{ json: { status: 200, response: out } }]

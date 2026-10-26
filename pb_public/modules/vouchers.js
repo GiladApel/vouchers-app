@@ -183,7 +183,6 @@ function List() {
       ${shown.map((v) => html`<li key=${v.id}><${VoucherCard} v=${v} /></li>`)}
     </ul>
 
-    <a class="fab" href="#/add?type=voucher"><${Icon} name="plus" size=${22} />שובר חדש</a>
   </main>`
 }
 
@@ -450,6 +449,7 @@ export const vouchers = {
   collection: COLLECTION,
   route: "vouchers",
   label: "שוברים",
+  singular: "שובר",
   icon: "ticket",
   // Points the shared review flow at the voucher prompt; `null` would mean manual entry only (e.g. documents).
   extraction: { module: "voucher" },
@@ -470,6 +470,7 @@ export const vouchers = {
     partial: "רק חלק מהשובר קריא. מלא את החסר.",
   },
   detailPath,
+  listPath: "/",
   List,
   Detail,
   Register,

@@ -12,6 +12,27 @@ const TYPES = {
       currency: r.getString("currency"),
     }],
   },
+  warranty: {
+    collection: "warranties",
+    specs: (r) => [
+      {
+        kind: "warranty_end",
+        date: r.getString("warranty_end").slice(0, 10),
+        open: !r.getBool("archived"),
+        title: r.getString("product"),
+        amount: r.getFloat("price"),
+        currency: r.getString("currency"),
+      },
+      {
+        kind: "return_window",
+        date: r.getString("return_end").slice(0, 10),
+        open: !r.getBool("archived"),
+        title: r.getString("product"),
+        amount: r.getFloat("price"),
+        currency: r.getString("currency"),
+      },
+    ],
+  },
 }
 
 // TODO(privacy): when private items are enabled, return

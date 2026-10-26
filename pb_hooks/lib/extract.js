@@ -1,6 +1,6 @@
 // Extraction proxy (to n8n) with module routing and a per-user daily quota.
 
-const AI_MODULES = ["voucher"] // grows with each phase; "document" is never sent to AI
+const AI_MODULES = ["voucher", "warranty"] // grows with each phase; "document" is never sent to AI
 const MEDIA = ["image/jpeg", "image/png", "image/webp", "application/pdf"]
 
 function today() {
@@ -53,36 +53,55 @@ function handle(e) {
   }
   countExtraction(e.app, e.auth.id)
 
-  // Only vouchers support AI in this phase, so "auto" resolves to voucher without a classification call.
-  const target = module === "auto" ? "voucher" : module
-  let res
-  try {
-    res = $http.send({
-      url: $os.getenv("N8N_EXTRACT_URL"),
-      method: "POST",
-      headers: { "content-type": "application/json", "x-webhook-secret": $os.getenv("N8N_WEBHOOK_SECRET") },
-      body: JSON.stringify({ module: target, media_type: body.media_type, data: body.data }),
-      timeout: 120,
-    })
-  } catch (err) {
-    e.app.logger().error("extract: n8n request failed", "error", String(err))
-    return e.json(502, { message: "שירות החילוץ לא זמין כרגע" })
+  const callN8n = (mod) => {
+    let res
+    try {
+      res = $http.send({
+        url: $os.getenv("N8N_EXTRACT_URL"),
+        method: "POST",
+        headers: { "content-type": "application/json", "x-webhook-secret": $os.getenv("N8N_WEBHOOK_SECRET") },
+        body: JSON.stringify({ module: mod, media_type: body.media_type, data: body.data }),
+        timeout: 120,
+      })
+    } catch (err) {
+      e.app.logger().error("extract: n8n request failed", "error", String(err))
+      return { fail: e.json(502, { message: "שירות החילוץ לא זמין כרגע" }) }
+    }
+    return { res }
+  }
+  const bad = (res) => {
+    e.app.logger().error("extract: bad n8n response", "status", res.statusCode)
+    return e.json(502, { message: (res.json && res.json.message) || "החילוץ נכשל" })
   }
 
-  const out = res.json
-  if (res.statusCode !== 200 || !out || !Array.isArray(out.vouchers)) {
-    e.app.logger().error("extract: bad n8n response", "status", res.statusCode)
-    return e.json(502, { message: (out && out.message) || "החילוץ נכשל" })
+  // Auto: a cheap classification call picks the module, then the normal extraction runs with that module.
+  let target = module
+  let confidence = "high"
+  let alternatives = []
+  if (module === "auto") {
+    const c = callN8n("classify")
+    if (c.fail) return c.fail
+    const cls = c.res.json
+    if (c.res.statusCode !== 200 || !cls || !AI_MODULES.includes(cls.module)) return bad(c.res)
+    target = cls.module
+    confidence = ["high", "medium", "low"].includes(cls.confidence) ? cls.confidence : "low"
+    alternatives = AI_MODULES.filter((m) => m !== target)
   }
-  // `vouchers` stays for frontends cached before this change; new code reads `items`.
+
+  const x = callN8n(target)
+  if (x.fail) return x.fail
+  const out = x.res.json
+  const items = out && (Array.isArray(out.items) ? out.items : out.vouchers)
+  if (x.res.statusCode !== 200 || !Array.isArray(items)) return bad(x.res)
+  // `vouchers` stays for frontends cached before the multi-module change; new code reads `items`.
   return e.json(200, {
     module: target,
-    module_confidence: "high",
-    alternatives: [],
+    module_confidence: confidence,
+    alternatives,
     readable: out.readable,
     issue: out.issue,
-    items: out.vouchers,
-    vouchers: out.vouchers,
+    items,
+    vouchers: target === "voucher" ? items : [],
   })
 }
 

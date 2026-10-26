@@ -17,7 +17,11 @@ const ISSUE_TEXT = {
 
 // Shared add flow: pick a file → (optional) AI extraction → review one or more items → save.
 // A module with `extraction: null` skips the AI call and goes straight to the manual form with the file attached.
-export function ReviewFlow({ module }) {
+// `auto`: the user may pick the type up front or let the server classify the file; `modules` lists the choices.
+export function ReviewFlow({ module: initial, auto = false, modules = [initial] }) {
+  const [current, setCurrent] = useState(auto ? null : initial)
+  const [choice, setChoice] = useState("auto")
+  const module = current || modules[0]
   const [step, setStep] = useState("pick")
   const [error, setError] = useState("")
   const [prepared, setPrepared] = useState(null)
@@ -29,6 +33,7 @@ export function ReviewFlow({ module }) {
   const fileRef = useRef()
   const cameraRef = useRef()
   const applyDecoded = module.applyDecoded || ((f) => f)
+  const listPath = module.listPath || "/"
 
   useEffect(() => {
     const onPaste = (ev) => {
@@ -41,6 +46,19 @@ export function ReviewFlow({ module }) {
 
   useEffect(() => () => preview && URL.revokeObjectURL(preview), [preview])
 
+  // Runs the AI call for `target` ("auto" or a module type) and fills the review form from the first item.
+  async function extractWith(p, target) {
+    const res = await api.extract(target, p.file.type, await toBase64(p.file))
+    const m = target === "auto" ? modules.find((x) => x.type === res.module) || modules[0] : modules.find((x) => x.extraction?.module === target) || module
+    const items = res.items || res.vouchers || []
+    setCurrent(m)
+    setResult({ ...res, items })
+    const decode = m.applyDecoded || ((f) => f)
+    setForm(items.length ? decode(m.toForm(items[0]), p.decoded, items.length === 1) : decode({ ...m.empty }, p.decoded, true))
+    setIndex(0)
+    setStep("review")
+  }
+
   async function handleFile(input) {
     if (!input) return
     setError("")
@@ -50,32 +68,47 @@ export function ReviewFlow({ module }) {
       p = await prepare(input)
       setPrepared(p)
       setPreview(isPdf(p.file) ? "" : URL.createObjectURL(p.file))
-      if (!module.extraction) {
+      const picked = auto ? (choice === "auto" ? null : modules.find((x) => x.type === choice)) : module
+      if (picked && !picked.extraction) {
+        setCurrent(picked)
         setResult({ readable: true, issue: null, items: [] })
-        setForm({ ...module.empty })
+        setForm({ ...picked.empty })
         setIndex(0)
         setStep("review")
         return
       }
-      const res = await api.extract(module.extraction.module, p.file.type, await toBase64(p.file))
-      const items = res.items || res.vouchers || []
-      setResult({ ...res, items })
-      if (!items.length) {
-        setForm(applyDecoded({ ...module.empty }, p.decoded, true))
-      } else {
-        setForm(applyDecoded(module.toForm(items[0]), p.decoded, items.length === 1))
-      }
-      setIndex(0)
-      setStep("review")
+      await extractWith(p, picked ? picked.extraction.module : "auto")
     } catch (err) {
       setError(p ? `${api.errorMessage(err)}. אפשר להזין ידנית, הקובץ יישמר.` : api.errorMessage(err))
       setStep("pick")
     }
   }
 
+  // Wrong type picked by the classifier: re-run on the same file with the explicit module, no re-upload.
+  async function switchType(type) {
+    const m = modules.find((x) => x.type === type)
+    if (!m || m === module) return
+    setError("")
+    if (!prepared || !m.extraction || !result?.module) {
+      setCurrent(m)
+      setResult({ readable: true, issue: null, items: [] })
+      setForm({ ...m.empty })
+      return
+    }
+    setStep("extracting")
+    try {
+      await extractWith(prepared, m.extraction.module)
+    } catch (err) {
+      setError(api.errorMessage(err))
+      setStep("review")
+    }
+  }
+
   function manualEntry() {
+    const m = auto && choice !== "auto" ? modules.find((x) => x.type === choice) || module : module
+    setCurrent(m)
     setResult({ readable: false, issue: null, items: [] })
-    setForm(applyDecoded({ ...module.empty }, prepared?.decoded || [], true))
+    setForm((m.applyDecoded || ((f) => f))({ ...m.empty }, prepared?.decoded || [], true))
     setStep("review")
   }
 
@@ -120,13 +153,16 @@ export function ReviewFlow({ module }) {
     } else if (total === 1 && savedId) {
       go(module.detailPath(savedId))
     } else {
-      go("/")
+      go(listPath)
     }
   }
 
   if (step === "pick" || step === "extracting") {
     return html`<main key="add">
-      <header class="top"><a class="ghost" href="#/"><${Icon} name="back" size=${18} />חזרה</a><h2>${module.addTitle || "שובר חדש"}</h2><span style="width:64px"></span></header>
+      <header class="top"><a class="ghost" href=${"#" + listPath}><${Icon} name="back" size=${18} />חזרה</a><h2>${auto && !current ? "הוספה חדשה" : module.addTitle || "שובר חדש"}</h2><span style="width:64px"></span></header>
+      ${auto && step === "pick" && html`<div class="chips type-pick">
+        ${[["auto", "זיהוי אוטומטי"], ...modules.map((m) => [m.type, m.singular])].map(([k, label]) => html`<button type="button" class=${"chip" + (choice === k ? " on" : "")} onClick=${() => setChoice(k)}>${label}</button>`)}
+      </div>`}
       ${step === "extracting"
         ? html`<div class="card center"><div class="spinner"></div><p>${module.extraction ? module.readingText || "קורא את הקובץ…" : "מכין את הקובץ…"}</p></div>`
         : html`<div class="pick">
@@ -148,10 +184,15 @@ export function ReviewFlow({ module }) {
 
   return html`<main key="review">
     <header class="top">
-      <a class="ghost" href="#/">ביטול</a>
+      <a class="ghost" href=${"#" + listPath}>ביטול</a>
       <h2>${total > 1 ? `בדיקה ${index + 1} מתוך ${total}` : "בדיקה ושמירה"}</h2>
       <span style="width:48px"></span>
     </header>
+
+    ${auto && html`<div class="chips type-pick">
+      ${modules.map((m) => html`<button type="button" class=${"chip" + (m === module ? " on" : "")} onClick=${() => switchType(m.type)}>${m.singular}</button>`)}
+    </div>`}
+    ${auto && result?.module_confidence && result.module_confidence !== "high" && html`<p class="notice warn">לא בטוח לגבי סוג הקובץ. בדוק שהסוג שנבחר נכון.</p>`}
 
     ${preview && html`<img class="preview" src=${preview} alt="הקובץ שהועלה" />`}
     ${prepared && !preview && html`<p class="muted small center">📄 PDF</p>`}

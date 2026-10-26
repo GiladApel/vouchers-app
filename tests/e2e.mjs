@@ -1,6 +1,7 @@
 // Drives the real UI in headless Edge. Needs puppeteer-core (npm i --no-save puppeteer-core) and the same local PocketBase as api.test.mjs.
 // Usage: node tests/e2e.mjs <outDir>
 import puppeteer from "puppeteer-core"
+import { writeFileSync } from "node:fs"
 
 const B = process.env.PB_URL || "http://127.0.0.1:8095"
 const EDGE = process.env.EDGE_PATH || "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
@@ -128,6 +129,62 @@ await clickText("button.danger", "מחיקה")
 await page.waitForSelector(".list")
 check("delete returns to list", true)
 
+// --- Phase 1: warranties, bottom nav, add flow with type picker
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64")
+const pngPath = `${out}/pixel.png`
+writeFileSync(pngPath, png)
+await page.goto(`${B}/#/`, { waitUntil: "networkidle0" })
+await page.waitForSelector(".bottom-nav")
+check("bottom nav: voucher and warranty tabs plus the add button", (await page.$$(".bottom-nav a")).length === 3 && (await page.$(".bottom-nav a.add")) !== null)
+check("bottom nav marks the vouchers tab", (await page.$eval(".bottom-nav a.on", (e) => e.textContent)).includes("שוברים"))
+const wid = (await api("POST", "/api/collections/warranties/records", {
+  product: "מקרר סמסונג", store: "מחסני חשמל", price: 3200, currency: "ILS", purchase_date: d(-10), warranty_end: d(20), return_end: d(3), serial: "SN-12345",
+})).id
+await clickText(".bottom-nav a", "אחריות")
+await page.waitForFunction(() => document.body.innerText.includes("אחריות וקבלות") && document.querySelector(".list li"))
+t = await text()
+await shot("9-warranties")
+check("warranties list: product, warranty and return countdowns", t.includes("מקרר סמסונג") && t.includes("אחריות עוד 20 ימים") && t.includes("החזרה עוד 3 ימים"), t)
+check("bottom nav marks the warranties tab", (await page.$eval(".bottom-nav a.on", (e) => e.textContent)).includes("אחריות"))
+await page.click(".list li a")
+await page.waitForSelector(".hero")
+t = await text()
+await shot("10-warranty-detail")
+check("warranty detail: price, serial and both deadlines", t.includes("SN-12345") && t.includes("3,200") && t.includes("אחריות עוד 20 ימים") && t.includes("החזרה עוד 3 ימים"), t)
+await clickText("button", "העבר לארכיון")
+await page.waitForFunction(() => document.body.innerText.includes("החזר מהארכיון"))
+await clickText(".bottom-nav a", "אחריות")
+await page.waitForSelector(".filters")
+check("archived warranty leaves the active list", (await page.$$(".list li")).length === 0)
+await clickText(".chip", "ארכיון")
+check("archive filter shows it", (await page.$$(".list li")).length === 1)
+
+await page.goto(`${B}/#/add`, { waitUntil: "networkidle0" })
+await page.waitForSelector(".type-pick")
+check("add: type picker with auto-detect", (await text()).includes("זיהוי אוטומטי") && (await text()).includes("קבלה / אחריות"))
+await clickText(".type-pick .chip", "קבלה / אחריות")
+await clickText("button", "הזנה ידנית")
+await page.waitForSelector(".form")
+check("manual warranty form shows warranty fields", (await text()).includes("סוף אחריות") && (await text()).includes("סוף החזרה"))
+await page.type(".form input", "טלוויזיה")
+await shot("11-add-warranty")
+await clickText("button.primary", "שמירה")
+await page.waitForSelector(".hero")
+check("manual warranty saves and opens its detail", (await text()).includes("טלוויזיה"))
+
+await page.goto(`${B}/#/add`, { waitUntil: "networkidle0" })
+await page.waitForSelector(".type-pick")
+await (await page.$('input[type=file]:not([capture])')).uploadFile(pngPath)
+await page.waitForSelector("form .form")
+check("auto-detect: mock classifies the file as a voucher, picker shows it selected", (await page.$eval(".type-pick .chip.on", (e) => e.textContent)) === "שובר" && (await page.$eval(".form input", (i) => i.value)) === "Test")
+await clickText(".type-pick .chip", "קבלה / אחריות")
+await page.waitForFunction(() => document.body.innerText.includes("סוף אחריות"))
+check("switching the type re-extracts the same file as a warranty", (await page.$eval(".type-pick .chip.on", (e) => e.textContent)) === "קבלה / אחריות" && (await page.$eval(".form input", (i) => i.value)) === "Test")
+await clickText("button.primary", "שמירה")
+await page.waitForSelector(".hero")
+await page.waitForSelector("img.preview")
+check("extracted warranty is saved with its receipt", (await text()).includes("Test"))
+
 await page.goto(`${B}/#/m/vouchers/${ids[1]}`, { waitUntil: "networkidle0" })
 await page.waitForSelector(".big-amount")
 check("new detail route works", (await text()).includes("שופרסל"))
@@ -137,7 +194,7 @@ await page.waitForSelector(".summary")
 await page.click('a[href="#/settings"]')
 await page.waitForSelector(".rule-row")
 t = await text()
-check("settings: alert thresholds, quota and backup sections", t.includes("התראות במייל") && /14, 7, 1/.test(await page.$eval(".rule-row input", (i) => i.value)) && t.includes("מכסת") && t.includes("ייצוא"), t.slice(0, 300))
+check("settings: alert thresholds, quota and backup sections", t.includes("התראות במייל") && (await page.$$eval(".rule-row", (rows) => rows.map((r) => r.querySelector("input").value))).join("|").includes("14, 7, 1") && t.includes("מכסת") && t.includes("ייצוא") && t.includes("אחריות"), t.slice(0, 300))
 await shot("8-settings")
 
 // The deliberate wrong-password login produces exactly one 400.

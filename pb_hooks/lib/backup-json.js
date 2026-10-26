@@ -24,6 +24,20 @@ function validateVoucher(v) {
   return errs
 }
 
+function validateWarranty(w) {
+  const errs = []
+  if (!w || !ID.test(w.id)) errs.push("bad id")
+  if (!str(w.product, 300) || !w.product.trim()) errs.push("product")
+  if (w.price !== undefined && w.price !== null && (!isNum(w.price) || w.price < 0)) errs.push("price")
+  if (w.currency && !["ILS", "USD", "EUR"].includes(w.currency)) errs.push("currency")
+  for (const k of ["purchase_date", "warranty_end", "return_end"]) if (!optDate(w[k])) errs.push(k)
+  for (const [k, max] of [["store", 200], ["serial", 200], ["notes", 5000]]) {
+    if (w[k] !== undefined && w[k] !== null && !str(w[k], max)) errs.push(k)
+  }
+  if (w.visibility !== undefined && !["shared", "private"].includes(w.visibility)) errs.push("visibility")
+  return errs
+}
+
 function validateUsage(u) {
   const errs = []
   if (!u || !ID.test(u.id)) errs.push("bad id")
@@ -57,11 +71,12 @@ function importData(e) {
   if (![1, 2].includes(data.version)) throw new BadRequestError("קובץ גיבוי לא מוכר")
   const vouchers = Array.isArray(data.vouchers) ? data.vouchers : []
   const usage = Array.isArray(data.voucher_usage) ? data.voucher_usage : []
+  const warranties = Array.isArray(data.warranties) ? data.warranties : []
   const rules = Array.isArray(data.alert_rules) ? data.alert_rules : []
 
   const errors = []
-  const plan = { vouchers: [], voucher_usage: [], alert_rules: [] }
-  const skipped = { vouchers: 0, voucher_usage: 0 }
+  const plan = { vouchers: [], voucher_usage: [], warranties: [], alert_rules: [] }
+  const skipped = { vouchers: 0, voucher_usage: 0, warranties: 0 }
   const voucherIds = {}
 
   vouchers.forEach((v, i) => {
@@ -78,6 +93,12 @@ function importData(e) {
     if (exists(e.app, "voucher_usage", u.id)) return skipped.voucher_usage++
     plan.voucher_usage.push(u)
   })
+  warranties.forEach((w, i) => {
+    const errs = validateWarranty(w)
+    if (errs.length) return errors.push(`warranties[${i}]: ${errs.join(", ")}`)
+    if (exists(e.app, "warranties", w.id)) return skipped.warranties++
+    plan.warranties.push(w)
+  })
   rules.forEach((r, i) => {
     const ok = r && typeof r.kind === "string" && Array.isArray(r.thresholds) &&
       r.thresholds.every((t) => Number.isInteger(t) && t >= 0 && t <= 365) && typeof r.enabled === "boolean"
@@ -87,7 +108,7 @@ function importData(e) {
 
   const summary = {
     dry_run: dryRun,
-    created: { vouchers: plan.vouchers.length, voucher_usage: plan.voucher_usage.length },
+    created: { vouchers: plan.vouchers.length, voucher_usage: plan.voucher_usage.length, warranties: plan.warranties.length },
     skipped_existing: skipped,
     alert_rules_updated: plan.alert_rules.length,
     errors,
@@ -115,6 +136,17 @@ function importData(e) {
       for (const k of ["voucher", "kind", "amount", "balance_after", "note", "used_at"]) {
         if (u[k] !== undefined && u[k] !== null) r.set(k, u[k])
       }
+      tx.save(r)
+    }
+    const wc = tx.findCollectionByNameOrId("warranties")
+    for (const w of plan.warranties) {
+      const r = new Record(wc)
+      r.set("id", w.id)
+      for (const k of ["product", "store", "purchase_date", "price", "currency", "warranty_end", "return_end", "serial", "notes", "archived"]) {
+        if (w[k] !== undefined && w[k] !== null) r.set(k, w[k])
+      }
+      r.set("visibility", w.visibility || "shared")
+      r.set("owner", userExists(tx, w.owner) ? w.owner : e.auth.id)
       tx.save(r)
     }
     for (const rule of plan.alert_rules) {

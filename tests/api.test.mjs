@@ -279,14 +279,115 @@ check("alert rule kind not editable", (await call("PATCH", `/api/collections/ale
 check("alert rules can't be created", (await call("POST", "/api/collections/alert_rules/records", { token, body: { kind: "voucher_expiry", thresholds: [1], enabled: true } })).s >= 400)
 await call("PATCH", `/api/collections/alert_rules/records/${vrule.id}`, { token, body: { thresholds: [14, 7, 1] } })
 
+// ===================== Phase 1: warranties =====================
+const WCOL = "/api/collections/warranties/records"
+const rlSettings = (await call("GET", "/api/settings", { token: admin })).j
+await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: { ...rlSettings.rateLimits, rules: rlSettings.rateLimits.rules.map((r) => (/import|export/.test(r.label) ? { ...r, maxRequests: 1000 } : r)) } } })
+const day = (n) => plus(n).slice(0, 10)
+const mkw = async (product, extra = {}) =>
+  (await call("POST", WCOL, { token, body: { product, currency: "ILS", price: 250, purchase_date: plus(-10), ...extra } })).j
+check("anon list warranties blocked", [403].includes((await call("GET", WCOL)).s) || (await call("GET", WCOL)).j?.items?.length === 0)
+check("anon create warranty blocked", (await call("POST", WCOL, { body: { product: "x" } })).s >= 400)
+
+const wform = new FormData()
+for (const [k, v] of Object.entries({ product: "מקרר", store: "מחסני חשמל", price: "3200", currency: "ILS", warranty_end: plus(200), return_end: plus(10), serial: "SN-1", owner: userB })) wform.append(k, v)
+wform.append("image", new Blob([png], { type: "image/png" }), "r.png")
+wform.append("extraction", JSON.stringify({ product: "מקרר" }))
+const w1 = await call("POST", WCOL, { token, form: wform })
+check("warranty: create with receipt image", w1.s === 200 && w1.j.product === "מקרר", JSON.stringify(w1.j))
+check("warranty: owner forced to the session user, visibility shared", w1.j.owner === userA && w1.j.visibility === "shared", JSON.stringify(w1.j))
+check("warranty: owner can't be changed", (await call("PATCH", `${WCOL}/${w1.j.id}`, { token, body: { owner: userB } })).s >= 400)
+const badW = new FormData(); badW.append("product", "x"); badW.append("image", new Blob(["hi"], { type: "text/plain" }), "x.txt")
+check("warranty: non-image upload rejected", (await call("POST", WCOL, { token, form: badW })).s === 400)
+check("warranty: product required", (await call("POST", WCOL, { token, body: { currency: "ILS" } })).s === 400)
+check("warranty: receipt file is protected", (await call("GET", `/api/files/warranties/${w1.j.id}/${w1.j.image}`)).s === 404)
+const wft = (await call("POST", "/api/files/token", { token })).j.token
+check("warranty: receipt served with a token", (await fetch(B + `/api/files/warranties/${w1.j.id}/${w1.j.image}?token=${wft}`)).status === 200)
+
+let wd = await deadlinesOf(w1.j.id)
+const wk = Object.fromEntries(wd.map((d) => [d.kind, d]))
+check("warranty: two deadlines (warranty_end + return_window)", wd.length === 2 && wk.warranty_end && wk.return_window, JSON.stringify(wd))
+check("warranty: deadline fields", wk.warranty_end.due_date.slice(0, 10) === day(200) && wk.return_window.due_date.slice(0, 10) === day(10) && wk.return_window.title === "מקרר" && wk.return_window.amount === 3200 && wk.return_window.status === "open" && wk.return_window.item_type === "warranty" && wk.return_window.owner === userA, JSON.stringify(wd))
+check("warranty: user B sees it and its deadlines", (await call("GET", `${WCOL}/${w1.j.id}`, { token: tokenB })).s === 200 && (await deadlinesOf(w1.j.id, tokenB)).length === 2)
+
+await call("PATCH", `${WCOL}/${w1.j.id}`, { token, body: { return_end: "" } })
+wd = await deadlinesOf(w1.j.id)
+check("warranty: clearing return_end removes only that deadline", wd.length === 1 && wd[0].kind === "warranty_end")
+await call("PATCH", `${WCOL}/${w1.j.id}`, { token, body: { return_end: plus(10), product: "מקרר 2" } })
+wd = await deadlinesOf(w1.j.id)
+check("warranty: edits resync the deadlines", wd.length === 2 && wd.every((d) => d.title === "מקרר 2"))
+await call("PATCH", `${WCOL}/${w1.j.id}`, { token, body: { archived: true } })
+check("warranty: archived -> both deadlines done", (await deadlinesOf(w1.j.id)).every((d) => d.status === "done"))
+check("warranty: archived items don't alert", !(await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.some((i) => i.item_id === w1.j.id))
+await call("PATCH", `${WCOL}/${w1.j.id}`, { token, body: { archived: false } })
+check("warranty: unarchived -> deadlines open", (await deadlinesOf(w1.j.id)).every((d) => d.status === "open"))
+
+// Alert thresholds from alert_rules: warranty_end [30,7], return_window [5,1]
+const wa = {
+  end20: await mkw("end20", { warranty_end: plus(20) }),
+  end6: await mkw("end6", { warranty_end: plus(6) }),
+  end60: await mkw("end60", { warranty_end: plus(60) }),
+  ret4: await mkw("ret4", { return_end: plus(4) }),
+  ret1: await mkw("ret1", { return_end: plus(1) }),
+  ret9: await mkw("ret9", { return_end: plus(9) }),
+}
+let wdue = await internal("GET", `/api/internal/alerts/due?today=${today}`)
+m = byStore(wdue.j.items)
+check("warranty alerts: 30/7 for warranty_end, 5/1 for return_window, nothing outside",
+  ["end20", "end6", "ret4", "ret1"].every((k) => m[k]) && !m.end60 && !m.ret9 && [m.end20.threshold, m.end6.threshold, m.ret4.threshold, m.ret1.threshold].join() === "30,7,5,1",
+  JSON.stringify(wdue.j.items.map((i) => [i.title, i.kind, i.threshold])))
+check("warranty alerts: kinds and item type", m.end20.kind === "warranty_end" && m.ret4.kind === "return_window" && m.ret4.item_type === "warranty" && m.ret4.amount === 250)
+await internal("POST", "/api/internal/alerts/ack", { items: wdue.j.items.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold })) })
+check("warranty alerts: nothing repeats after ack", !(await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.some((i) => i.item_type === "warranty"))
+const w3 = new Date(Date.parse(today) + 3 * 864e5).toISOString().slice(0, 10)
+wdue = await internal("GET", `/api/internal/alerts/due?today=${w3}`)
+m = byStore(wdue.j.items)
+check("warranty alerts: 3 days later only ret4 escalates 5->1", wdue.j.items.filter((i) => i.item_type === "warranty").map((i) => `${i.title}:${i.threshold}`).join() === "ret4:1", JSON.stringify(wdue.j.items.map((i) => [i.title, i.threshold])))
+
+// export / import round trip with warranties
+const wexp = await call("GET", "/api/export", { token })
+check("export includes warranties", wexp.s === 200 && Array.isArray(wexp.j.warranties) && wexp.j.warranties.some((x) => x.id === w1.j.id))
+const w1Saved = (await call("GET", `${WCOL}/${w1.j.id}`, { token })).j
+await call("DELETE", `${WCOL}/${w1.j.id}`, { token })
+check("deleting a warranty removes both deadlines", (await deadlinesOf(w1.j.id)).length === 0)
+let wimp = await call("POST", "/api/import", { token, body: { dry_run: true, data: wexp.j } })
+check("import dry run: would recreate only the deleted warranty", wimp.s === 200 && wimp.j.created.warranties === 1 && wimp.j.skipped_existing.warranties === wexp.j.warranties.length - 1, JSON.stringify(wimp.j))
+wimp = await call("POST", "/api/import", { token, body: { dry_run: false, data: wexp.j } })
+const wback = (await call("GET", `${WCOL}/${w1.j.id}`, { token })).j
+check("import restores the warranty with the same id and fields", wimp.s === 200 && wback.product === w1Saved.product && wback.price === 3200 && wback.warranty_end === w1Saved.warranty_end && wback.owner === userA, JSON.stringify([wimp.j, wback]))
+check("import rebuilds the warranty deadlines", (await deadlinesOf(w1.j.id)).length === 2)
+const badWE = { ...wexp.j, warranties: [{ ...w1Saved, id: "zzzzzzzzzzzzzzy", currency: "XXX" }] }
+wimp = await call("POST", "/api/import", { token, body: { dry_run: false, data: badWE } })
+check("invalid warranty import rejected", wimp.s === 400 && wimp.j.errors.length === 1)
+
+const wstats = (await internal("GET", "/api/internal/stats")).j
+const wrs = await internal("POST", "/api/internal/deadlines/resync")
+const wstats2 = (await internal("GET", "/api/internal/stats")).j
+check("resync with warranties is a no-op", wrs.j.orphans === 0 && wstats.deadlines === wstats2.deadlines && wstats.warranties === wstats2.warranties && wstats.warranties >= 7, JSON.stringify([wrs.j, wstats, wstats2]))
+
+if (process.env.PRIVACY_TESTS === "1") {
+  const pw = await mkw("private-w", { visibility: "private", warranty_end: plus(5) })
+  check("privacy: B can't view A's private warranty", (await call("GET", `${WCOL}/${pw.id}`, { token: tokenB })).s === 404)
+  check("privacy: B can't see its deadlines", (await deadlinesOf(pw.id, tokenB)).length === 0)
+  check("privacy: not in B's export", !(await call("GET", "/api/export", { token: tokenB })).j.warranties.some((x) => x.id === pw.id))
+  await call("DELETE", `${WCOL}/${pw.id}`, { token })
+}
+await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: rlSettings.rateLimits } })
+for (const id of [w1.j.id, ...Object.values(wa)]) await call("DELETE", `${WCOL}/${id}`, { token })
+check("deleting warranties leaves no deadlines behind", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.every((i) => i.item_type !== "warranty"))
+
 // --- extraction routing + quota (raise the IP rate limit first so only the quota can say 429)
 const settingsAdm = (await call("GET", "/api/settings", { token: admin })).j
 const raised = settingsAdm.rateLimits.rules.map((r) => (r.label.includes("extract") ? { ...r, maxRequests: 1000 } : r))
 await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: { ...settingsAdm.rateLimits, rules: raised } } })
 check("extract: documents are never sent to AI", (await call("POST", "/api/extract", { token, body: { module: "document", media_type: "image/jpeg", data: "AAAA" } })).s === 400)
-check("extract: unknown module rejected", (await call("POST", "/api/extract", { token, body: { module: "warranty", media_type: "image/jpeg", data: "AAAA" } })).s === 400)
+check("extract: unknown module rejected", (await call("POST", "/api/extract", { token, body: { module: "subscription", media_type: "image/jpeg", data: "AAAA" } })).s === 400)
 const ex = await call("POST", "/api/extract", { token, body: { module: "auto", media_type: "image/png", data: "AAAA" } })
-check("extract: auto resolves to voucher, new shape plus legacy key", ex.s === 200 && ex.j.module === "voucher" && ex.j.items?.[0]?.media === "image/png" && Array.isArray(ex.j.vouchers), JSON.stringify(ex.j))
+check("extract: auto classifies a voucher, new shape plus legacy key", ex.s === 200 && ex.j.module === "voucher" && ex.j.items?.[0]?.media === "image/png" && Array.isArray(ex.j.vouchers), JSON.stringify(ex.j))
+const exW = await call("POST", "/api/extract", { token, body: { module: "warranty", media_type: "image/png", data: "AAAA" } })
+check("extract: warranty module returns items, no legacy vouchers", exW.s === 200 && exW.j.module === "warranty" && exW.j.items?.[0]?.product === "Test" && exW.j.vouchers.length === 0, JSON.stringify(exW.j))
+const exAW = await call("POST", "/api/extract", { token, body: { module: "auto", media_type: "image/png", data: "WARRAAAA" } })
+check("extract: auto classifies a receipt as warranty", exAW.s === 200 && exAW.j.module === "warranty" && exAW.j.module_confidence === "high" && exAW.j.alternatives.join() === "voucher" && exAW.j.items?.[0]?.product === "Test", JSON.stringify(exAW.j))
 let quota = (await call("GET", "/api/settings/bulk-mode", { token })).j
 check("quota reports used/cap", quota.cap > 0 && quota.used >= 1 && quota.until === "", JSON.stringify(quota))
 const extractOnce = () => call("POST", "/api/extract", { token, body: { media_type: "image/png", data: "AAAA" } })

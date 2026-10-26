@@ -5,6 +5,7 @@ import * as api from "./core/api.js"
 import { Icon, Toasts } from "./core/ui.js"
 import { useRoute } from "./core/router.js"
 import { ReviewFlow } from "./components/ReviewFlow.js"
+import { BottomNav } from "./components/BottomNav.js"
 import { MODULES, byRoute, byType } from "./modules/index.js"
 import { Settings } from "./settings.js"
 
@@ -17,16 +18,21 @@ function App() {
     return api.pb.authStore.onChange(() => setAuthed(api.pb.authStore.isValid))
   }, [])
   const { parts, query } = useRoute()
-  return html`${authed ? screenFor(parts, query) : html`<${Login} />`}<${Toasts} />`
+  const nav = authed && parts[0] !== "add" && parts[2] !== "register" && parts[1] !== "register"
+  return html`${authed ? screenFor(parts, query) : html`<${Login} />`}${nav && html`<${BottomNav} parts=${parts} />`}<${Toasts} />`
 }
 
-// Routes: #/ · #/m/:route[/:id[/register]] · #/add?type= · #/settings. Legacy #/v/:id[/register] still works (old email links).
+// Routes: #/ · #/m/:route[/:id[/register]] · #/add[?type=] · #/settings. Legacy #/v/:id[/register] still works (old email links).
 function screenFor(parts, query) {
   const [page, a, b, c] = parts
   if (page === "settings") return html`<${Settings} />`
   if (page === "add") {
-    const module = byType(query.type) || MODULES.find((m) => m.extraction) || MODULES[0]
-    return html`<${ReviewFlow} key=${module.type} module=${module} />`
+    const modules = MODULES.filter((m) => m.extraction)
+    const module = byType(query.type)
+    // No type in the URL: the user picks one or lets the server classify the file.
+    return module
+      ? html`<${ReviewFlow} key=${module.type} module=${module} modules=${modules} />`
+      : html`<${ReviewFlow} key="auto" module=${modules[0]} modules=${modules} auto />`
   }
   let module, id, sub
   if (page === "v") [module, id, sub] = [byType("voucher"), a, b]
