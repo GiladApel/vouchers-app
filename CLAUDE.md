@@ -35,7 +35,7 @@ Phone PWA ─ Cloudflare (WAF) ─ tunnel ─> PocketBase :8090 (container vouch
 |---|---|---|
 | Vouchers — Extract | FAPo0dCvVh4HKVJ5 | Webhook `vouchers-extract` → Gemini `gemini-2.5-flash` with JSON schema. Successful runs are NOT saved (they contain images), so an empty execution list is normal. |
 | Vouchers — Expiry alerts | xKC3BMbGBqv5AOgZ | Daily 09:00 Asia/Jerusalem, one email at 14/7/1 days before expiry |
-| Vouchers — Weekly Drive backup | aUjYk2MnJCyQAL1y | Sundays 04:00, uploads PocketBase zip to Drive folder "Vouchers backups". May still be inactive until Gilad test-runs it. |
+| Vouchers — Weekly Drive backup | aUjYk2MnJCyQAL1y | Sundays 04:00, uploads PocketBase zip to Drive folder "Vouchers backups". Active; first manual run succeeded 2026-10-26. |
 | Backup Workflows to GitHub — Error Handler | 2yRLeLChZZmvhyoS | Reused: emails failures of the two workflows above |
 
 Credentials (by name/ID): "Vouchers webhook secret" BFsnGgHn5JSjnyB0 (Header Auth `x-webhook-secret`), "Google Gemini(PaLM) Api account 2" N5RLZL0pIzlHYbZc, "Gmail account" akNbqJm5Bbwcfr63, "Google Drive account" WZLhXJrXSIfyZCbW. Other workflows on the instance belong to Gilad's other projects; do not touch them.
@@ -56,4 +56,4 @@ Frontend: `scp -r pb_public/. do-server:/opt/vouchers/pb_public/` (no restart). 
 - Windows checkouts must keep LF endings (`.gitattributes`); CRLF breaks the shell scripts.
 
 ## State and next ideas
-Done: V1 (upload, extract, review, save, list, detail, balance log, register mode, PWA), email alerts, redesign, weekly Drive backup workflow, user scripts. Open: second user (sapirkfir07@gmail.com) to be created by Gilad with `set-user-password.sh`; optional JSON export/import; no in-app password change; no per-user data separation.
+Done and live (2026-10-26): V1 (upload, extract, review, save, list, detail, balance log, register mode, PWA), email alerts, redesign, weekly Drive backup, user scripts. All three Vouchers workflows are active. Gilad changed his own password and created a second shared user, sapirkfir07@gmail.com, with `set-user-password.sh` (not independently verified by Claude; passwords are never known to Claude). Open: optional JSON export/import; no in-app password change; no per-user data separation (see Architecture).
