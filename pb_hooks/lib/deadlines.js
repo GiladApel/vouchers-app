@@ -24,6 +24,17 @@ const TYPES = {
       currency: r.getString("currency"),
     }],
   },
+  document: {
+    collection: "documents",
+    specs: (r) => [{
+      kind: "document_expiry",
+      date: r.getString("expiry_date").slice(0, 10),
+      open: !r.getBool("archived"),
+      title: r.getString("title"),
+      amount: 0,
+      currency: "",
+    }],
+  },
   warranty: {
     collection: "warranties",
     specs: (r) => [

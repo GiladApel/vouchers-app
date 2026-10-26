@@ -130,6 +130,36 @@ routerAdd("POST", "/api/internal/subscriptions/roll", (e) => {
   return e.json(200, { rolled: require(`${__hooks}/lib/subs.js`).rollForward(e.app, today) })
 })
 
+// ---------- Documents ----------
+
+onRecordCreateRequest((e) => {
+  // Owner always comes from the session; a superuser (admin UI, tests) may set it explicitly.
+  if (e.auth && e.auth.collection().name === "users") e.record.set("owner", e.auth.id)
+  if (!["shared", "private"].includes(e.record.getString("visibility"))) e.record.set("visibility", "shared")
+  return e.next()
+}, "documents")
+
+onRecordAfterCreateSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).sync(e.app, "document", e.record) } catch (err) {
+    e.app.logger().error("deadlines sync failed", "type", "document", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "documents")
+
+onRecordAfterUpdateSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).sync(e.app, "document", e.record) } catch (err) {
+    e.app.logger().error("deadlines sync failed", "type", "document", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "documents")
+
+onRecordAfterDeleteSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).remove(e.app, "document", e.record.id) } catch (err) {
+    e.app.logger().error("deadlines remove failed", "type", "document", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "documents")
+
 // ---------- Extraction ----------
 
 routerAdd("POST", "/api/extract", (e) => require(`${__hooks}/lib/extract.js`).handle(e), $apis.requireAuth("users"))
@@ -201,6 +231,7 @@ routerAdd("GET", "/api/internal/stats", (e) => {
     voucher_owner_visibility: owners,
     warranties: count("warranties"),
     subscriptions: count("subscriptions"),
+    documents: count("documents"),
     deadlines: count("deadlines"),
     deadlines_open: count("deadlines", $dbx.hashExp({ status: "open" })),
     alert_log: count("alert_log"),
@@ -226,6 +257,8 @@ routerAdd("GET", "/api/export", (e) => {
     voucher_usage: usage,
     warranties: e.app.findRecordsByFilter("warranties", filter, "created", 100000, 0, { viewer: e.auth.id }),
     subscriptions: e.app.findRecordsByFilter("subscriptions", filter, "created", 100000, 0, { viewer: e.auth.id }),
+    // Metadata only: the files themselves are in the server backup, not in this JSON, so import doesn't restore documents.
+    documents: e.app.findRecordsByFilter("documents", filter, "created", 100000, 0, { viewer: e.auth.id }).map((d) => { d.set("file", ""); return d }),
     alert_rules: e.app.findAllRecords("alert_rules"),
   })
 }, $apis.requireAuth("users"))

@@ -101,7 +101,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
       if (picked && !picked.extraction) {
         setCurrent(picked)
         setResult({ readable: true, issue: null, items: [] })
-        setForm({ ...picked.empty })
+        setForm({ ...picked.empty, ...(picked.fromFile ? picked.fromFile(input) : {}) })
         setIndex(0)
         setStep("review")
         return
@@ -158,6 +158,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
     const data = module.fromForm(form, { source })
     const titleKey = module.fields[0].key
     if (!data[titleKey]) return setError(`חסר ${module.fields[0].label}`)
+    if (module.fileRequired && !prepared) return setError("חסר קובץ")
     const problem = module.validate?.(data)
     if (problem) return setError(problem)
     setSaving(true)
@@ -220,8 +221,8 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
               <button onClick=${paste}><${Icon} name="clipboard" size=${26} />הדבקה</button>
             </div>
             ${textOk && html`<button onClick=${() => setStep("text")}><${Icon} name="pencil" size=${16} />הדבקת טקסט (מייל, פירוט אשראי)</button>`}
-            <button class="ghost" onClick=${manualEntry}><${Icon} name="pencil" size=${16} />הזנה ידנית</button>
-            ${!auto && modules.length > 1 && html`<a class="ghost center" href="#/add">לא בטוח מה זה? זיהוי אוטומטי</a>`}
+            ${!module.fileRequired && html`<button class="ghost" onClick=${manualEntry}><${Icon} name="pencil" size=${16} />הזנה ידנית</button>`}
+            ${!auto && module.extraction && modules.length > 1 && html`<a class="ghost center" href="#/add">לא בטוח מה זה? זיהוי אוטומטי</a>`}
           </div>`}
       ${error && html`<p class="error">${error}</p>`}
       <input ref=${cameraRef} type="file" accept="image/*" capture="environment" hidden onChange=${(e) => handleFile(e.target.files[0])} />

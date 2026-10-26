@@ -9,7 +9,7 @@ http.createServer((req, res) => {
     const j = JSON.parse(b)
     res.writeHead(200, { "content-type": "application/json" })
     const input = j.data || j.text || ""
-    if (j.module === "classify") return res.end(JSON.stringify({ module: input.startsWith("SUBS") ? "subscription" : "voucher", confidence: "high", reason: "mock" }))
+    if (j.module === "classify") return res.end(JSON.stringify({ module: input.startsWith("DOCU") ? "document" : input.startsWith("SUBS") ? "subscription" : "voucher", confidence: "high", reason: "mock" }))
     if (j.module === "subscription") {
       const items = [{ service: "Netflix", amount: 49.9, currency: "ILS", cycle: "monthly", media: j.media_type || "text" }]
       if (input.startsWith("SUBS-STATEMENT")) items.push({ service: "Spotify", amount: 19.9, currency: "ILS", cycle: "monthly" }, { service: "נטפליקס", amount: 49.9, currency: "ILS", cycle: "monthly" })

@@ -1,0 +1,307 @@
+import { h } from "../vendor/preact.mjs"
+import { useEffect, useMemo, useState } from "../vendor/hooks.mjs"
+import htm from "../vendor/htm.mjs"
+import * as api from "../core/api.js"
+import { Icon, Avatar, toast, storeColor } from "../core/ui.js"
+import { go } from "../core/router.js"
+import { ItemForm } from "../components/ItemForm.js"
+import { fmtDate, daysLeft, dateOnly, toPbDate } from "../core/util.js"
+
+const html = htm.bind(h)
+const COLLECTION = "documents"
+const LIST = "/m/documents"
+const SOON_DAYS = 60
+const detailPath = (id) => `/m/documents/${id}`
+
+// Documents are never sent to any AI provider: this module has `extraction: null`, so the add flow is file + manual form.
+
+const TYPES = [
+  ["id", "תעודת זהות"], ["passport", "דרכון"], ["driving_license", "רישיון נהיגה"], ["vehicle_license", "רישיון רכב"],
+  ["insurance", "ביטוח"], ["contract", "חוזה"], ["certificate", "תעודה"], ["medical", "רפואי"], ["tax", "מס"], ["other", "אחר"],
+]
+const TYPE_LABEL = Object.fromEntries(TYPES)
+
+const FIELDS = [
+  { key: "title", label: "שם המסמך", attrs: { required: true } },
+  { key: "doc_type", label: "סוג", type: "select", options: TYPES, row: "meta" },
+  { key: "expiry_date", label: "תוקף עד", row: "meta", attrs: { type: "date", dir: "ltr" } },
+  { key: "issuer", label: "גורם מנפיק" },
+  { key: "notes", label: "הערות", type: "textarea" },
+]
+
+const EMPTY = { title: "", doc_type: "other", issuer: "", expiry_date: "", notes: "" }
+
+const toForm = (d) => ({
+  ...EMPTY,
+  title: d.title || "",
+  doc_type: TYPE_LABEL[d.doc_type] ? d.doc_type : "other",
+  issuer: d.issuer || "",
+  expiry_date: dateOnly(d.expiry_date),
+  notes: d.notes || "",
+})
+
+const fromForm = (f) => ({
+  title: f.title.trim(),
+  doc_type: f.doc_type,
+  issuer: f.issuer.trim(),
+  expiry_date: toPbDate(f.expiry_date),
+  notes: f.notes.trim(),
+})
+
+const fromFile = (file) => ({ title: (file?.name || "").replace(/\.[^.]+$/, "") })
+
+/* ---------- Search and status ---------- */
+
+// Every word typed must appear in title, issuer, notes or the type (key or Hebrew label).
+export function matches(d, query) {
+  const hay = [d.title, d.issuer, d.notes, d.doc_type, TYPE_LABEL[d.doc_type]].join(" ").toLowerCase()
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))
+}
+
+function statusOf(d) {
+  if (d.archived) return "archived"
+  const left = daysLeft(d.expiry_date)
+  if (left === null) return "active"
+  if (left < 0) return "expired"
+  return left <= SOON_DAYS ? "soon" : "active"
+}
+
+const tone = (d) => {
+  if (d.archived) return ""
+  const left = daysLeft(d.expiry_date)
+  return left === null || left < 0 ? "" : left <= 30 ? "danger" : left <= SOON_DAYS ? "warn" : ""
+}
+
+function expiryText(d) {
+  const left = daysLeft(d.expiry_date)
+  if (left === null) return "ללא תוקף"
+  if (left < 0) return "פג תוקף"
+  if (left === 0) return "פג היום"
+  if (left === 1) return "פג מחר"
+  return `פג בעוד ${left} ימים`
+}
+
+const FILTERS = [["active", "פעילים"], ["soon", "בקרוב"], ["expired", "פגי תוקף"], ["archived", "ארכיון"], ["all", "הכל"]]
+
+const RANK = { soon: 0, active: 0, expired: 1, archived: 2 }
+function byExpiry(a, b) {
+  const ra = RANK[statusOf(a)]
+  const rb = RANK[statusOf(b)]
+  if (ra !== rb) return ra - rb
+  return (dateOnly(a.expiry_date) || "9999").localeCompare(dateOnly(b.expiry_date) || "9999")
+}
+
+/* ---------- List ---------- */
+
+function List() {
+  const [items, setItems] = useState(null)
+  const [error, setError] = useState("")
+  const [q, setQ] = useState("")
+  const [filter, setFilter] = useState("active")
+  const [type, setType] = useState("")
+
+  useEffect(() => {
+    api.listItems(COLLECTION, "expiry_date").then(setItems).catch((err) => setError(api.errorMessage(err)))
+  }, [])
+
+  const all = items || []
+  const shown = useMemo(() => all
+    .filter((d) => filter === "all" || (filter === "active" ? ["active", "soon"].includes(statusOf(d)) : statusOf(d) === filter))
+    .filter((d) => !type || d.doc_type === type)
+    .filter((d) => matches(d, q))
+    .sort(byExpiry), [all, q, filter, type])
+  const soon = all.filter((d) => statusOf(d) === "soon").length
+
+  return html`<main key="list">
+    <div class="brand">
+      <div class="brand-name"><span class="brand-logo"><${Icon} name="folder" size=${20} /></span>מסמכים</div>
+      <a class="ghost icon-btn button" href="#/settings" aria-label="הגדרות"><${Icon} name="sliders" size=${20} /></a>
+    </div>
+
+    <section class="summary">
+      <div class="label">מסמכים שמורים</div>
+      <div class="total"><bdi dir="ltr">${all.filter((d) => !d.archived).length}</bdi></div>
+      <div class="summary-chips">
+        ${soon > 0 && html`<button class="summary-chip alert" onClick=${() => setFilter("soon")}>${soon} פגים בחודשיים הקרובים</button>`}
+      </div>
+    </section>
+
+    <div class="filters">
+      <div class="search">
+        <${Icon} name="search" size=${18} />
+        <input type="search" placeholder="חיפוש לפי שם, גורם מנפיק, הערה או סוג" value=${q} onInput=${(e) => setQ(e.target.value)} />
+      </div>
+      <div class="chips">
+        ${FILTERS.map(([k, label]) => html`<button class=${"chip" + (filter === k ? " on" : "")} onClick=${() => setFilter(k)}>${label}</button>`)}
+      </div>
+      <select value=${type} onChange=${(e) => setType(e.target.value)}>
+        <option value="">כל הסוגים</option>
+        ${TYPES.map(([k, label]) => html`<option value=${k}>${label}</option>`)}
+      </select>
+    </div>
+
+    ${error && html`<p class="error">${error}</p>`}
+    ${items === null && !error && html`<div class="list"><div class="skeleton"></div><div class="skeleton"></div></div>`}
+    ${items && !shown.length && (items.length
+      ? html`<p class="muted center">אין מסמכים שמתאימים לחיפוש</p>`
+      : html`<div class="empty">
+          <div class="badge-icon"><${Icon} name="folder" size=${36} /></div>
+          <h3>עוד אין מסמכים</h3>
+          <p>שמור כאן תעודות, רישיונות, פוליסות וחוזים. אפשר להגדיר תוקף ולקבל תזכורת לפני שהמסמך פג.</p>
+        </div>`)}
+
+    <ul class="list">
+      ${shown.map((d) => html`<li key=${d.id}><${DocCard} d=${d} /></li>`)}
+    </ul>
+
+    <a class="fab" href="#/add?type=document"><${Icon} name="plus" size=${22} />מסמך חדש</a>
+  </main>`
+}
+
+function DocCard({ d }) {
+  const status = statusOf(d)
+  const t = tone(d)
+  return html`<a class=${"voucher " + (status === "archived" || status === "expired" ? "muted" : t)} href=${"#" + detailPath(d.id)}>
+    <${Avatar} name=${d.title} />
+    <strong>${d.title}</strong>
+    <span class="amount">${TYPE_LABEL[d.doc_type] || ""}</span>
+    <div class="meta">
+      ${d.expiry_date
+        ? html`<span class=${"pill " + t}><${Icon} name="clock" size=${12} />${expiryText(d)}</span>`
+        : html`<span>ללא תוקף</span>`}
+      ${d.issuer && html`<span>${d.issuer}</span>`}
+    </div>
+    <div class="meta side">${status === "archived" && html`<span class="pill used">בארכיון</span>`}</div>
+  </a>`
+}
+
+/* ---------- Detail ---------- */
+
+function Detail({ id }) {
+  const [d, setD] = useState(null)
+  const [loadError, setLoadError] = useState("")
+  const [url, setUrl] = useState("")
+  const [editing, setEditing] = useState(false)
+  const [form, setForm] = useState(EMPTY)
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    api.getItem(COLLECTION, id).then(setD).catch((err) => setLoadError(api.errorMessage(err)))
+  }, [id])
+  useEffect(() => { if (d) api.fileUrl(d, "file").then(setUrl).catch(() => {}) }, [d?.file])
+
+  if (loadError) return html`<main key="detail-err"><a class="ghost" href=${"#" + LIST}><${Icon} name="back" size=${18} />חזרה</a><p class="error">${loadError}</p></main>`
+  if (!d) return html`<main key="detail-load"><div class="skeleton" style="height:210px;margin-top:56px"></div></main>`
+
+  async function saveEdit(ev) {
+    ev.preventDefault()
+    setError("")
+    if (!form.title.trim()) return setError("חסר שם")
+    try {
+      setD(await api.updateItem(COLLECTION, id, fromForm(form)))
+      setEditing(false)
+      toast("נשמר")
+    } catch (err) {
+      setError(api.errorMessage(err))
+    }
+  }
+
+  async function toggleArchive() {
+    try {
+      const next = await api.updateItem(COLLECTION, id, { archived: !d.archived })
+      setD(next)
+      toast(next.archived ? "הועבר לארכיון" : "הוחזר מהארכיון")
+    } catch (err) {
+      setError(api.errorMessage(err))
+    }
+  }
+
+  async function remove() {
+    if (!confirm(`למחוק את ${d.title}? הקובץ יימחק ואי אפשר לבטל.`)) return
+    try {
+      await api.deleteItem(COLLECTION, id)
+      go(LIST)
+      toast("נמחק")
+    } catch (err) {
+      setError(api.errorMessage(err))
+    }
+  }
+
+  if (editing) {
+    return html`<main key="edit">
+      <header class="top"><button class="ghost" onClick=${() => setEditing(false)}>ביטול</button><h2>עריכה</h2><span style="width:48px"></span></header>
+      <form onSubmit=${saveEdit}>
+        <${ItemForm} fields=${FIELDS} value=${form} onChange=${setForm} />
+        ${error && html`<p class="error">${error}</p>`}
+        <div class="actions"><button class="primary"><${Icon} name="check" size=${18} />שמירה</button></div>
+      </form>
+    </main>`
+  }
+
+  const isPdf = (d.file || "").toLowerCase().endsWith(".pdf")
+  return html`<main key="detail">
+    <header class="top">
+      <a class="ghost" href=${"#" + LIST}><${Icon} name="back" size=${18} />חזרה</a>
+      <span></span>
+      <button class="ghost" onClick=${() => { setForm(toForm(d)); setEditing(true) }}><${Icon} name="pencil" size=${16} />עריכה</button>
+    </header>
+
+    <section class="hero" style=${`--c:${storeColor(d.title)}`}>
+      <div class="hero-top">
+        <${Avatar} name=${d.title} size=${46} />
+        <div>
+          <div class="store">${d.title}</div>
+          <div class="sub">${[TYPE_LABEL[d.doc_type], d.issuer].filter(Boolean).join(" · ")}</div>
+        </div>
+      </div>
+      <div class="hero-divider"></div>
+      <div class="hero-bottom">
+        <div class="foot">
+          <span>${d.expiry_date ? `תוקף עד ${fmtDate(d.expiry_date)}` : "ללא תוקף"}</span>
+          ${d.expiry_date && html`<span class=${"pill " + tone(d)}><${Icon} name="clock" size=${12} />${expiryText(d)}</span>`}
+        </div>
+      </div>
+    </section>
+
+    ${d.notes && html`<section class="card"><div class="muted small">הערות</div><p class="pre">${d.notes}</p></section>`}
+
+    ${url && html`<section class="card">
+      <div class="muted small">הקובץ</div>
+      ${isPdf
+        ? html`<a class="button primary block" href=${url} target="_blank" rel="noopener">📄 פתיחת ה-PDF</a>`
+        : html`<a href=${url} target="_blank" rel="noopener"><img class="preview" src=${url} alt=${d.title} /></a>`}
+    </section>`}
+
+    ${error && html`<p class="error">${error}</p>`}
+    <div class="actions">
+      <button onClick=${toggleArchive}><${Icon} name="check" size=${18} />${d.archived ? "החזר מהארכיון" : "העבר לארכיון"}</button>
+      <button class="danger" onClick=${remove}><${Icon} name="trash" size=${18} />מחיקה</button>
+    </div>
+  </main>`
+}
+
+/* ---------- Module config ---------- */
+
+export const documents = {
+  type: "document",
+  collection: COLLECTION,
+  route: "documents",
+  label: "מסמכים",
+  singular: "מסמך",
+  icon: "folder",
+  extraction: null,
+  fileField: "file",
+  fileRequired: true,
+  fields: FIELDS,
+  empty: EMPTY,
+  toForm,
+  fromForm,
+  fromFile,
+  savedToast: "המסמך נשמר",
+  addTitle: "מסמך חדש",
+  cameraLabel: "צילום מסמך",
+  detailPath,
+  listPath: LIST,
+  List,
+  Detail,
+}

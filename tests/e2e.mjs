@@ -40,6 +40,8 @@ const errors = []
 page.on("pageerror", (e) => errors.push("pageerror: " + e.message))
 page.on("console", (m) => m.type() === "error" && errors.push("console: " + m.text()))
 page.on("requestfailed", (r) => errors.push("requestfailed: " + r.url()))
+const extractCalls = []
+page.on("request", (r) => r.url().includes("/api/extract") && extractCalls.push(r.url()))
 
 const text = () => page.evaluate(() => document.body.innerText)
 const shot = (n) => page.screenshot({ path: `${out}/${n}.png` })
@@ -142,7 +144,7 @@ const gym = await sub({ service: "מכון כושר", amount: 1200, cycle: "year
 
 await page.goto(`${B}/#/`, { waitUntil: "networkidle0" })
 await page.waitForSelector(".bottom-nav")
-check("bottom nav: voucher and subscription tabs, no add button", (await page.$$(".bottom-nav a")).length === 2 && (await page.$(".bottom-nav a.add")) === null && (await page.$(".fab")) !== null)
+check("bottom nav: module tabs only, no add button", (await page.$$(".bottom-nav a")).length === 3 && (await page.$(".bottom-nav a.add")) === null && (await page.$(".fab")) !== null)
 check("bottom nav marks the vouchers tab", (await page.$eval(".bottom-nav a.on", (e) => e.textContent)).includes("שוברים"))
 await clickText(".bottom-nav a", "מנויים")
 await page.waitForFunction(() => document.body.innerText.includes("עלות חודשית") && document.querySelector(".list li"))
@@ -207,6 +209,59 @@ await page.type(".form input", "ידני")
 await clickText("button.primary", "שמירה")
 await page.waitForFunction(() => document.body.innerText.includes("חסר סכום"))
 check("manual subscription without an amount is refused with a message", true)
+
+// --- Phase 3: documents (manual only; the page must never call /api/extract)
+const extractCallsBefore = extractCalls.length
+const doc = async (title, extra = {}) => {
+  const f = new FormData()
+  f.append("title", title)
+  for (const [k, v] of Object.entries(extra)) f.append(k, v)
+  f.append("file", new Blob([png], { type: "image/png" }), "doc.png")
+  return (await fetch(`${B}/api/collections/documents/records`, { method: "POST", headers: { Authorization: token }, body: f })).json()
+}
+await doc("דרכון ישראלי", { doc_type: "passport", issuer: "משרד הפנים", expiry_date: d(40) })
+await doc("פוליסת ביטוח רכב", { doc_type: "insurance", issuer: "הראל", notes: "מספר פוליסה 998877", expiry_date: d(200) })
+await doc("חוזה שכירות", { doc_type: "contract", expiry_date: d(400) })
+await page.goto(`${B}/#/`, { waitUntil: "networkidle0" })
+await clickText(".bottom-nav a", "מסמכים")
+await page.waitForFunction(() => document.body.innerText.includes("מסמכים שמורים") && document.querySelector(".list li"))
+t = await text()
+await shot("12-documents")
+check("documents list: all three, soonest expiry first", t.includes("דרכון ישראלי") && t.includes("חוזה שכירות") && (await page.$$eval(".list li strong", (e) => e.map((x) => x.textContent))).join() === "דרכון ישראלי,פוליסת ביטוח רכב,חוזה שכירות")
+check("documents list: expiring within 60 days is flagged", t.includes("1 פגים בחודשיים הקרובים") && t.includes("פג בעוד 40 ימים"))
+const searchCount = async (term) => {
+  await page.click('input[type="search"]', { clickCount: 3 })
+  await page.keyboard.press("Backspace")
+  if (term) await page.type('input[type="search"]', term)
+  return (await page.$$(".list li")).length
+}
+check("search by title", (await searchCount("שכירות")) === 1)
+check("search by issuer", (await searchCount("הראל")) === 1)
+check("search by notes", (await searchCount("998877")) === 1)
+check("search by type label", (await searchCount("דרכון")) === 1)
+check("search by type key", (await searchCount("contract")) === 1)
+check("search needs every word", (await searchCount("הראל שכירות")) === 0)
+await searchCount("")
+await page.select("select", "insurance")
+check("type filter", (await page.$$(".list li")).length === 1)
+await page.select("select", "")
+
+await page.click(".fab")
+await page.waitForSelector(".pick")
+t = await text()
+check("document add screen: camera label, no manual shortcut, no auto-detect", t.includes("צילום מסמך") && !t.includes("הזנה ידנית") && !t.includes("זיהוי אוטומטי"), t)
+await (await page.$("input[type=file]:not([capture])")).uploadFile(pngPath)
+await page.waitForSelector("form .form")
+check("review form: title prefilled from the file name, no AI notices", (await page.$eval(".form input", (i) => i.value)) === "pixel" && !(await text()).includes("ביטחון"))
+await clickText("button.primary", "שמירה")
+await page.waitForSelector(".hero")
+await page.waitForSelector("img.preview")
+check("document saved with its file and opened", (await text()).includes("pixel"))
+check("no /api/extract request was made anywhere in the documents flow", extractCalls.length === extractCallsBefore, extractCalls.slice(extractCallsBefore).join())
+
+await page.goto(`${B}/#/add`, { waitUntil: "networkidle0" })
+await page.waitForSelector(".type-pick")
+check("auto-detect picker never offers documents", !(await page.$$eval(".type-pick .chip", (c) => c.map((x) => x.textContent))).includes("מסמך"))
 
 await page.goto(`${B}/#/m/vouchers/${ids[1]}`, { waitUntil: "networkidle0" })
 await page.waitForSelector(".big-amount")
