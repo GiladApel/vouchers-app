@@ -30,8 +30,10 @@ export const STATUS_LABEL = {
 }
 
 export function money(n, currency) {
-  return new Intl.NumberFormat("he-IL", { style: "currency", currency: currency || "ILS", maximumFractionDigits: 2 })
-    .format(n || 0)
+  const value = n || 0
+  return new Intl.NumberFormat("he-IL", {
+    style: "currency", currency: currency || "ILS", minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2,
+  }).format(value)
 }
 
 export function fmtDate(s) {
@@ -48,6 +50,15 @@ export function expiryText(expires) {
   if (d === 0) return "פג היום"
   if (d === 1) return "פג מחר"
   return `בעוד ${d} ימים · ${fmtDate(expires)}`
+}
+
+export function expiryShort(expires) {
+  const d = daysLeft(expires)
+  if (d === null) return "ללא תוקף"
+  if (d < 0) return "פג תוקף"
+  if (d === 0) return "פג היום"
+  if (d === 1) return "פג מחר"
+  return `בעוד ${d} ימים`
 }
 
 export function urgency(v) {

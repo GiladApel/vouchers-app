@@ -4,8 +4,9 @@ import htm from "./vendor/htm.mjs"
 import * as api from "./api.js"
 import { Barcode, barcodeValue, hasBarcode } from "./barcode.js"
 import { prepare, toBase64, readClipboardImage, isPdf } from "./upload.js"
+import { Icon, Avatar, Toasts, toast, storeColor } from "./ui.js"
 import {
-  statusOf, isOpen, STATUS_LABEL, money, fmtDate, expiryText, urgency, dateOnly, toPbDate, parseAmount, todayISO,
+  statusOf, isOpen, STATUS_LABEL, money, fmtDate, expiryShort, urgency, daysLeft, dateOnly, toPbDate, parseAmount, todayISO,
 } from "./util.js"
 
 const html = htm.bind(h)
@@ -17,8 +18,7 @@ function useRoute() {
     addEventListener("hashchange", on)
     return () => removeEventListener("hashchange", on)
   }, [])
-  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean)
-  return parts
+  return hash.replace(/^#\/?/, "").split("/").filter(Boolean)
 }
 
 const go = (path) => { location.hash = path }
@@ -30,13 +30,15 @@ function App() {
     return api.pb.authStore.onChange(() => setAuthed(api.pb.authStore.isValid))
   }, [])
   const route = useRoute()
-
-  if (!authed) return html`<${Login} />`
   const [page, id, sub] = route
-  if (page === "add") return html`<${Add} />`
-  if (page === "v" && id && sub === "register") return html`<${Register} id=${id} />`
-  if (page === "v" && id) return html`<${Detail} id=${id} />`
-  return html`<${List} />`
+
+  let screen
+  if (!authed) screen = html`<${Login} />`
+  else if (page === "add") screen = html`<${Add} />`
+  else if (page === "v" && id && sub === "register") screen = html`<${Register} id=${id} />`
+  else if (page === "v" && id) screen = html`<${Detail} key=${id} id=${id} />`
+  else screen = html`<${List} />`
+  return html`${screen}<${Toasts} />`
 }
 
 /* ---------- Login ---------- */
@@ -60,9 +62,11 @@ function Login() {
     }
   }
 
-  return html`<main class="login">
+  return html`<main class="login" key="login">
     <form class="card" onSubmit=${submit}>
+      <div class="brand-logo"><${Icon} name="ticket" size=${32} /></div>
       <h1>השוברים שלי</h1>
+      <p class="tagline">כל השוברים במקום אחד, בלי להפסיד כסף</p>
       <label>אימייל
         <input type="email" dir="ltr" autocomplete="username" required value=${email} onInput=${(e) => setEmail(e.target.value)} />
       </label>
@@ -80,10 +84,18 @@ function Login() {
 
 const FILTERS = [
   ["open", "פעילים"],
+  ["soon", "בקרוב"],
   ["used", "נוצלו"],
   ["expired", "פגי תוקף"],
   ["all", "הכל"],
 ]
+
+const SOON_DAYS = 30
+
+function isSoon(v) {
+  const d = daysLeft(v.expires_at)
+  return isOpen(v.status) && d !== null && d <= SOON_DAYS
+}
 
 function List() {
   const [items, setItems] = useState(null)
@@ -98,35 +110,46 @@ function List() {
 
   const enriched = useMemo(() => (items || []).map((v) => ({ ...v, status: statusOf(v) })), [items])
   const stores = useMemo(() => [...new Set(enriched.map((v) => v.store))].sort((a, b) => a.localeCompare(b, "he")), [enriched])
+  const open = useMemo(() => enriched.filter((v) => isOpen(v.status)), [enriched])
+  const soonCount = useMemo(() => enriched.filter(isSoon).length, [enriched])
 
   const totals = useMemo(() => {
     const t = {}
-    for (const v of enriched) if (isOpen(v.status)) t[v.currency] = (t[v.currency] || 0) + v.balance
+    for (const v of open) t[v.currency] = (t[v.currency] || 0) + v.balance
     return Object.entries(t)
-  }, [enriched])
+  }, [open])
 
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase()
     return enriched
-      .filter((v) => filter === "all" || (filter === "open" ? isOpen(v.status) : v.status === filter))
+      .filter((v) => filter === "all" || (filter === "open" ? isOpen(v.status) : filter === "soon" ? isSoon(v) : v.status === filter))
       .filter((v) => !store || v.store === store)
       .filter((v) => !needle || [v.store, v.notes, v.code].some((s) => (s || "").toLowerCase().includes(needle)))
       .sort(byExpiry)
   }, [enriched, q, filter, store])
 
-  return html`<main>
-    <header class="top">
-      <div>
-        <div class="muted small">יתרה פעילה</div>
-        <div class="total">
-          ${totals.length ? totals.map(([c, n]) => html`<bdi dir="ltr">${money(n, c)}</bdi>`) : money(0)}
-        </div>
+  return html`<main key="list">
+    <div class="brand">
+      <div class="brand-name"><span class="brand-logo"><${Icon} name="ticket" size=${20} /></span>השוברים שלי</div>
+      <button class="ghost icon-btn" aria-label="יציאה" onClick=${() => confirm("להתנתק?") && api.logout()}><${Icon} name="logout" size=${20} /></button>
+    </div>
+
+    <section class="summary">
+      <div class="label">יתרה פעילה</div>
+      <div class="total">
+        ${totals.length ? totals.map(([c, n]) => html`<bdi dir="ltr">${money(n, c)}</bdi>`) : html`<bdi dir="ltr">${money(0)}</bdi>`}
       </div>
-      <button class="ghost small" onClick=${() => confirm("להתנתק?") && api.logout()}>יציאה</button>
-    </header>
+      <div class="summary-chips">
+        <span class="summary-chip">${open.length} שוברים פעילים</span>
+        ${soonCount > 0 && html`<button class="summary-chip alert" onClick=${() => setFilter("soon")}>${soonCount} פגים בחודש הקרוב</button>`}
+      </div>
+    </section>
 
     <div class="filters">
-      <input type="search" placeholder="חיפוש חנות, קוד או הערה" value=${q} onInput=${(e) => setQ(e.target.value)} />
+      <div class="search">
+        <${Icon} name="search" size=${18} />
+        <input type="search" placeholder="חיפוש חנות, קוד או הערה" value=${q} onInput=${(e) => setQ(e.target.value)} />
+      </div>
       <div class="chips">
         ${FILTERS.map(([k, label]) => html`<button class=${"chip" + (filter === k ? " on" : "")} onClick=${() => setFilter(k)}>${label}</button>`)}
       </div>
@@ -137,26 +160,40 @@ function List() {
     </div>
 
     ${error && html`<p class="error">${error}</p>`}
-    ${items === null && !error && html`<p class="muted center">טוען…</p>`}
-    ${items && !shown.length && html`<p class="muted center">${items.length ? "אין שוברים שמתאימים לסינון" : "עוד אין שוברים. הוסף את הראשון ↓"}</p>`}
+    ${items === null && !error && html`<div class="list"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>`}
+    ${items && !shown.length && (items.length
+      ? html`<p class="muted center">אין שוברים שמתאימים לסינון</p>`
+      : html`<div class="empty">
+          <div class="badge-icon"><${Icon} name="wallet" size=${36} /></div>
+          <h3>עוד אין שוברים</h3>
+          <p>צלם שובר או העלה תמונה, והאפליקציה תמלא את הפרטים בשבילך.</p>
+        </div>`)}
 
     <ul class="list">
-      ${shown.map((v) => html`<li>
-        <a class=${"voucher " + urgency(v)} href=${"#/v/" + v.id}>
-          <div class="row">
-            <strong>${v.store}</strong>
-            <bdi dir="ltr" class="amount">${money(v.balance, v.currency)}</bdi>
-          </div>
-          <div class="row small">
-            <span>${expiryText(v.expires_at)}</span>
-            <span class=${"badge " + v.status}>${STATUS_LABEL[v.status]}${v.amount && v.status === "partially_used" ? html` · מתוך <bdi dir="ltr">${money(v.amount, v.currency)}</bdi>` : ""}</span>
-          </div>
-        </a>
-      </li>`)}
+      ${shown.map((v) => html`<li key=${v.id}><${VoucherCard} v=${v} /></li>`)}
     </ul>
 
-    <a class="fab" href="#/add" aria-label="הוספת שובר">＋</a>
+    <a class="fab" href="#/add"><${Icon} name="plus" size=${22} />שובר חדש</a>
   </main>`
+}
+
+function VoucherCard({ v }) {
+  const d = daysLeft(v.expires_at)
+  const tone = isOpen(v.status) && d !== null && d <= 7 ? "danger" : isOpen(v.status) && d !== null && d <= SOON_DAYS ? "warn" : ""
+  const pct = v.amount > 0 ? Math.max(0, Math.min(100, (v.balance / v.amount) * 100)) : 0
+  return html`<a class=${"voucher " + urgency(v)} href=${"#/v/" + v.id}>
+    <${Avatar} name=${v.store} />
+    <strong>${v.store}</strong>
+    <bdi dir="ltr" class="amount">${money(v.balance, v.currency)}</bdi>
+    <div class="meta">
+      ${tone ? html`<span class=${"pill " + tone}><${Icon} name="clock" size=${12} />${expiryShort(v.expires_at)}</span>` : html`<span>${expiryShort(v.expires_at)}</span>`}
+      ${v.expires_at && html`<span>${fmtDate(v.expires_at)}</span>`}
+    </div>
+    <div class="meta side">
+      ${v.status === "partially_used" ? html`<span>מתוך <bdi dir="ltr">${money(v.amount, v.currency)}</bdi></span>` : v.status === "used" || v.status === "expired" ? html`<span class=${"pill " + v.status}>${STATUS_LABEL[v.status]}</span>` : ""}
+    </div>
+    ${v.status === "partially_used" && html`<div class="progress" style=${`--c:${storeColor(v.store)}`}><i style=${`width:${pct}%`}></i></div>`}
+  </a>`
 }
 
 const RANK = { active: 0, partially_used: 0, expired: 1, used: 2 }
@@ -208,23 +245,20 @@ function VoucherForm({ value, onChange, low = [], showBalance }) {
   const field = (k, label, attrs = {}) => html`<label class=${cls(k)}>${label}
     <input value=${value[k]} onInput=${set(k)} ...${attrs} />
   </label>`
+  const currency = html`<label class=${cls("currency")}>מטבע
+    <select value=${value.currency} onChange=${set("currency")}>
+      <option value="ILS">₪ שקל</option><option value="USD">$ דולר</option><option value="EUR">€ אירו</option>
+    </select>
+  </label>`
 
   return html`<div class="form">
     ${field("store", "חנות / רשת", { required: true })}
     <div class="grid2">
       ${field("amount", "ערך מקורי", { inputmode: "decimal", dir: "ltr" })}
-      ${showBalance ? field("balance", "יתרה", { inputmode: "decimal", dir: "ltr" }) : html`<label class=${cls("currency")}>מטבע
-        <select value=${value.currency} onChange=${set("currency")}>
-          <option value="ILS">₪ שקל</option><option value="USD">$ דולר</option><option value="EUR">€ אירו</option>
-        </select>
-      </label>`}
+      ${showBalance ? field("balance", "יתרה", { inputmode: "decimal", dir: "ltr" }) : currency}
     </div>
     <div class="grid2">
-      ${showBalance && html`<label class=${cls("currency")}>מטבע
-        <select value=${value.currency} onChange=${set("currency")}>
-          <option value="ILS">₪ שקל</option><option value="USD">$ דולר</option><option value="EUR">€ אירו</option>
-        </select>
-      </label>`}
+      ${showBalance && currency}
       ${field("expires_at", "תוקף עד", { type: "date", dir: "ltr" })}
     </div>
     ${field("code", "קוד שובר", { dir: "ltr", autocomplete: "off" })}
@@ -321,6 +355,7 @@ function Add() {
       const body = { ...data, extraction: ai || null }
       if (prepared) body.image = prepared.file
       const saved = await api.createVoucher(body)
+      toast("השובר נשמר")
       next(saved.id)
     } catch (err) {
       setError(api.errorMessage(err))
@@ -343,15 +378,17 @@ function Add() {
   }
 
   if (step === "pick" || step === "extracting") {
-    return html`<main>
-      <header class="top"><a class="ghost" href="#/">→ חזרה</a><h2>שובר חדש</h2><span></span></header>
+    return html`<main key="add">
+      <header class="top"><a class="ghost" href="#/"><${Icon} name="back" size=${18} />חזרה</a><h2>שובר חדש</h2><span style="width:64px"></span></header>
       ${step === "extracting"
         ? html`<div class="card center"><div class="spinner"></div><p>קורא את השובר…</p></div>`
         : html`<div class="pick">
-            <button class="primary big" onClick=${() => cameraRef.current.click()}>📷 צילום</button>
-            <button class="big" onClick=${() => fileRef.current.click()}>🖼️ תמונה או PDF</button>
-            <button class="big" onClick=${paste}>📋 הדבקה</button>
-            <button class="ghost" onClick=${manualEntry}>הזנה ידנית</button>
+            <button class="primary big" onClick=${() => cameraRef.current.click()}><${Icon} name="camera" size=${34} />צילום שובר</button>
+            <div class="pick-row">
+              <button onClick=${() => fileRef.current.click()}><${Icon} name="image" size=${26} />תמונה או PDF</button>
+              <button onClick=${paste}><${Icon} name="clipboard" size=${26} />הדבקה</button>
+            </div>
+            <button class="ghost" onClick=${manualEntry}><${Icon} name="pencil" size=${16} />הזנה ידנית</button>
           </div>`}
       ${error && html`<p class="error">${error}</p>`}
       <input ref=${cameraRef} type="file" accept="image/*" capture="environment" hidden onChange=${(e) => handleFile(e.target.files[0])} />
@@ -363,11 +400,11 @@ function Add() {
   const mismatch = decoded.length === 1 && ai && [ai.barcode_value, ai.code].filter(Boolean).length
     && ![ai.barcode_value, ai.code].includes(decoded[0].value)
 
-  return html`<main>
+  return html`<main key="review">
     <header class="top">
       <a class="ghost" href="#/">ביטול</a>
       <h2>${total > 1 ? `בדיקה ${index + 1} מתוך ${total}` : "בדיקה ושמירה"}</h2>
-      <span></span>
+      <span style="width:48px"></span>
     </header>
 
     ${preview && html`<img class="preview" src=${preview} alt="השובר שהועלה" />`}
@@ -387,7 +424,7 @@ function Add() {
       <${VoucherForm} value=${form} onChange=${setForm} low=${ai?.low_fields || []} showBalance />
       ${error && html`<p class="error">${error}</p>`}
       <div class="actions">
-        <button class="primary" disabled=${saving}>${saving ? "שומר…" : "שמירה"}</button>
+        <button class="primary" disabled=${saving}><${Icon} name="check" size=${18} />${saving ? "שומר…" : "שמירה"}</button>
         ${total > 1 && html`<button type="button" class="ghost" onClick=${() => next()}>דלג</button>`}
       </div>
     </form>
@@ -431,10 +468,13 @@ function Detail({ id }) {
   useEffect(() => { loadUsage() }, [id])
   useEffect(() => { if (v) api.fileUrl(v).then(setImg).catch(() => {}) }, [v?.image])
 
-  if (loadError) return html`<main><a href="#/">→ חזרה</a><p class="error">${loadError}</p></main>`
-  if (!v) return html`<main><p class="muted center">טוען…</p></main>`
+  if (loadError) return html`<main key="detail-err"><a class="ghost" href="#/"><${Icon} name="back" size=${18} />חזרה</a><p class="error">${loadError}</p></main>`
+  if (!v) return html`<main key="detail-load"><div class="skeleton" style="height:210px;margin-top:56px"></div><div class="skeleton" style="margin-top:12px"></div></main>`
 
   const status = statusOf(v)
+  const d = daysLeft(v.expires_at)
+  const tone = isOpen(status) && d !== null && d <= 7 ? "danger" : isOpen(status) && d !== null && d <= SOON_DAYS ? "warn" : ""
+  const pct = v.amount > 0 ? Math.max(0, Math.min(100, (v.balance / v.amount) * 100)) : 0
 
   async function saveEdit(ev) {
     ev.preventDefault()
@@ -442,6 +482,7 @@ function Detail({ id }) {
     try {
       setV(await api.updateVoucher(id, fromForm(form, { withBalance: false })))
       setEditing(false)
+      toast("נשמר")
     } catch (err) {
       setError(api.errorMessage(err))
     }
@@ -449,7 +490,9 @@ function Detail({ id }) {
 
   async function toggleUsed() {
     try {
-      setV(await api.updateVoucher(id, { marked_used: !v.marked_used }))
+      const next = await api.updateVoucher(id, { marked_used: !v.marked_used })
+      setV(next)
+      toast(next.marked_used ? "סומן כנוצל" : "הוחזר לפעיל")
     } catch (err) {
       setError(api.errorMessage(err))
     }
@@ -460,6 +503,7 @@ function Detail({ id }) {
     try {
       await api.deleteVoucher(id)
       go("/")
+      toast("השובר נמחק")
     } catch (err) {
       setError(api.errorMessage(err))
     }
@@ -468,6 +512,7 @@ function Detail({ id }) {
   async function copy() {
     await navigator.clipboard.writeText(v.code)
     setCopied(true)
+    toast("הקוד הועתק")
     setTimeout(() => setCopied(false), 1500)
   }
 
@@ -475,48 +520,60 @@ function Detail({ id }) {
     setV(res.voucher)
     setDialog(null)
     loadUsage()
+    toast("היתרה עודכנה")
   }
 
   if (editing) {
-    return html`<main>
-      <header class="top"><button class="ghost" onClick=${() => setEditing(false)}>ביטול</button><h2>עריכה</h2><span></span></header>
+    return html`<main key="edit">
+      <header class="top"><button class="ghost" onClick=${() => setEditing(false)}>ביטול</button><h2>עריכה</h2><span style="width:48px"></span></header>
       <form onSubmit=${saveEdit}>
         <${VoucherForm} value=${form} onChange=${setForm} />
         ${error && html`<p class="error">${error}</p>`}
-        <div class="actions"><button class="primary">שמירה</button></div>
+        <div class="actions"><button class="primary"><${Icon} name="check" size=${18} />שמירה</button></div>
       </form>
     </main>`
   }
 
-  return html`<main>
+  return html`<main key="detail">
     <header class="top">
-      <a class="ghost" href="#/">→ חזרה</a>
-      <h2>${v.store}</h2>
-      <button class="ghost" onClick=${() => { setForm(toForm(v)); setEditing(true) }}>עריכה</button>
+      <a class="ghost" href="#/"><${Icon} name="back" size=${18} />חזרה</a>
+      <span></span>
+      <button class="ghost" onClick=${() => { setForm(toForm(v)); setEditing(true) }}><${Icon} name="pencil" size=${16} />עריכה</button>
     </header>
 
-    <section class=${"card balance " + urgency(v)}>
-      <div class="muted small">יתרה</div>
-      <div class="big-amount"><bdi dir="ltr">${money(v.balance, v.currency)}</bdi></div>
-      ${v.amount ? html`<div class="muted small">מתוך <bdi dir="ltr">${money(v.amount, v.currency)}</bdi></div>` : ""}
-      <div class="row small">
-        <span>${expiryText(v.expires_at)}</span>
-        <span class=${"badge " + status}>${STATUS_LABEL[status]}</span>
+    <section class="hero" style=${`--c:${storeColor(v.store)}`}>
+      <div class="hero-top">
+        <${Avatar} name=${v.store} size=${46} />
+        <div>
+          <div class="store">${v.store}</div>
+          <div class="sub">${STATUS_LABEL[status]}</div>
+        </div>
       </div>
-      <div class="actions">
-        <button class="primary" disabled=${v.balance <= 0} onClick=${() => setDialog("use")}>השתמשתי ב…</button>
-        <button onClick=${() => setDialog("set")}>עדכון יתרה</button>
+      <div class="hero-divider"></div>
+      <div class="hero-bottom">
+        <div class="label">יתרה</div>
+        <div class="big-amount"><bdi dir="ltr">${money(v.balance, v.currency)}</bdi></div>
+        ${v.amount > 0 && html`<div class="progress"><i style=${`width:${pct}%`}></i></div>`}
+        <div class="foot">
+          <span>${v.amount ? html`מתוך <bdi dir="ltr">${money(v.amount, v.currency)}</bdi>` : ""}</span>
+          <span class=${"pill " + tone}><${Icon} name="clock" size=${12} />${expiryShort(v.expires_at)}${v.expires_at ? " · " + fmtDate(v.expires_at) : ""}</span>
+        </div>
       </div>
     </section>
+
+    <div class="use-actions">
+      <button class="primary" disabled=${v.balance <= 0} onClick=${() => setDialog("use")}>השתמשתי ב…</button>
+      <button onClick=${() => setDialog("set")}>עדכון יתרה</button>
+    </div>
 
     ${(v.code || hasBarcode(v)) && html`<section class="card">
       ${v.code && html`<div class="code-row">
         <bdi dir="ltr" class="code">${v.code}</bdi>
-        <button class="small" onClick=${copy}>${copied ? "הועתק ✓" : "העתקה"}</button>
+        <button class="small" onClick=${copy}><${Icon} name=${copied ? "check" : "copy"} size=${16} />${copied ? "הועתק" : "העתקה"}</button>
       </div>`}
       ${v.pin && html`<div class="muted small">PIN: <bdi dir="ltr">${v.pin}</bdi></div>`}
       ${hasBarcode(v) && html`<div class="barcode-box"><${Barcode} type=${v.barcode_type} value=${barcodeValue(v)} /></div>`}
-      <a class="button primary block" href=${`#/v/${id}/register`}>מצב קופה</a>
+      <a class="button primary block" href=${`#/v/${id}/register`}><${Icon} name="scan" size=${20} />מצב קופה</a>
     </section>`}
 
     ${v.notes && html`<section class="card"><div class="muted small">הערות</div><p class="pre">${v.notes}</p></section>`}
@@ -540,8 +597,8 @@ function Detail({ id }) {
 
     ${error && html`<p class="error">${error}</p>`}
     <div class="actions">
-      <button onClick=${toggleUsed}>${v.marked_used ? "החזר לפעיל" : "סמן כנוצל"}</button>
-      <button class="danger" onClick=${remove}>מחיקה</button>
+      <button onClick=${toggleUsed}><${Icon} name="check" size=${18} />${v.marked_used ? "החזר לפעיל" : "סמן כנוצל"}</button>
+      <button class="danger" onClick=${remove}><${Icon} name="trash" size=${18} />מחיקה</button>
     </div>
 
     ${dialog && html`<${BalanceDialog} voucher=${v} mode=${dialog} onDone=${onBalance} onClose=${() => setDialog(null)} />`}
@@ -603,10 +660,10 @@ function Register({ id }) {
     }
   }, [])
 
-  if (error) return html`<main><p class="error">${error}</p></main>`
-  if (!v) return html`<main class="register"></main>`
+  if (error) return html`<main key="reg-err"><p class="error">${error}</p></main>`
+  if (!v) return html`<main class="register" key="reg-load"></main>`
 
-  return html`<main class="register" onClick=${() => go("/v/" + id)}>
+  return html`<main class="register" key="register" onClick=${() => go("/v/" + id)}>
     <div class="register-store">${v.store} · <bdi dir="ltr">${money(v.balance, v.currency)}</bdi></div>
     <div class="register-code"><${Barcode} type=${v.barcode_type} value=${barcodeValue(v)} large /></div>
     ${v.code && html`<div class="register-text"><bdi dir="ltr">${v.code}</bdi></div>`}
