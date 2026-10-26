@@ -1,5 +1,5 @@
 // App shell only. API calls and files are never cached: a stale balance at the register costs money.
-const CACHE = "shell-v2"
+const CACHE = "shell-v3"
 const SHELL = [
   "/", "/index.html", "/styles.css", "/app.js", "/ui.js", "/fonts/heebo-hebrew-wght-normal.woff2", "/fonts/heebo-latin-wght-normal.woff2", "/api.js", "/util.js", "/upload.js", "/barcode.js",
   "/manifest.webmanifest", "/icons/icon.svg", "/icons/icon-192.png",
@@ -23,8 +23,9 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url)
   if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/") || url.pathname.startsWith("/_/")) return
   // Network first so deploys show up immediately; cache is the offline fallback.
+  // "no-cache" skips the browser HTTP cache: Cloudflare rewrites our no-cache header into max-age=4h for static files.
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request.url, { cache: "no-cache" })
       .then((res) => {
         if (res.ok) {
           const copy = res.clone()
