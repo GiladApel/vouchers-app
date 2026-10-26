@@ -178,6 +178,8 @@ function List() {
     <ul class="list">
       ${shown.map((w) => html`<li key=${w.id}><${WarrantyCard} w=${w} /></li>`)}
     </ul>
+
+    <a class="fab" href="#/add?type=warranty"><${Icon} name="plus" size=${22} />קבלה חדשה</a>
   </main>`
 }
 

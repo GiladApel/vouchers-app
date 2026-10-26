@@ -135,7 +135,7 @@ const pngPath = `${out}/pixel.png`
 writeFileSync(pngPath, png)
 await page.goto(`${B}/#/`, { waitUntil: "networkidle0" })
 await page.waitForSelector(".bottom-nav")
-check("bottom nav: voucher and warranty tabs plus the add button", (await page.$$(".bottom-nav a")).length === 3 && (await page.$(".bottom-nav a.add")) !== null)
+check("bottom nav: voucher and warranty tabs, no add button", (await page.$$(".bottom-nav a")).length === 2 && (await page.$(".bottom-nav a.add")) === null && (await page.$(".fab")) !== null)
 check("bottom nav marks the vouchers tab", (await page.$eval(".bottom-nav a.on", (e) => e.textContent)).includes("שוברים"))
 const wid = (await api("POST", "/api/collections/warranties/records", {
   product: "מקרר סמסונג", store: "מחסני חשמל", price: 3200, currency: "ILS", purchase_date: d(-10), warranty_end: d(20), return_end: d(3), serial: "SN-12345",
@@ -159,7 +159,12 @@ check("archived warranty leaves the active list", (await page.$$(".list li")).le
 await clickText(".chip", "ארכיון")
 check("archive filter shows it", (await page.$$(".list li")).length === 1)
 
-await page.goto(`${B}/#/add`, { waitUntil: "networkidle0" })
+await clickText(".bottom-nav a", "אחריות")
+await page.waitForSelector(".fab")
+await page.click(".fab")
+await page.waitForSelector(".pick")
+check("warranty add button opens the warranty add flow with an auto-detect link", (await text()).includes("קבלה חדשה") && (await text()).includes("זיהוי אוטומטי"))
+await clickText("a.ghost", "זיהוי אוטומטי")
 await page.waitForSelector(".type-pick")
 check("add: type picker with auto-detect", (await text()).includes("זיהוי אוטומטי") && (await text()).includes("קבלה / אחריות"))
 await clickText(".type-pick .chip", "קבלה / אחריות")

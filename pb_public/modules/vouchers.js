@@ -183,6 +183,8 @@ function List() {
       ${shown.map((v) => html`<li key=${v.id}><${VoucherCard} v=${v} /></li>`)}
     </ul>
 
+    <a class="fab" href="#/add?type=voucher"><${Icon} name="plus" size=${22} />שובר חדש</a>
+
   </main>`
 }
 

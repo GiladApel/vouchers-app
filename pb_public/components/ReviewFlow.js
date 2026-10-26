@@ -172,6 +172,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
               <button onClick=${paste}><${Icon} name="clipboard" size=${26} />הדבקה</button>
             </div>
             <button class="ghost" onClick=${manualEntry}><${Icon} name="pencil" size=${16} />הזנה ידנית</button>
+            ${!auto && modules.length > 1 && html`<a class="ghost center" href="#/add">לא בטוח מה זה? זיהוי אוטומטי</a>`}
           </div>`}
       ${error && html`<p class="error">${error}</p>`}
       <input ref=${cameraRef} type="file" accept="image/*" capture="environment" hidden onChange=${(e) => handleFile(e.target.files[0])} />
