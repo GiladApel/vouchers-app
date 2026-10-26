@@ -1,7 +1,11 @@
 // App shell only. API calls and files are never cached: a stale balance at the register costs money.
-const CACHE = "shell-v3"
+const CACHE = "shell-v4"
 const SHELL = [
-  "/", "/index.html", "/styles.css", "/app.js", "/ui.js", "/fonts/heebo-hebrew-wght-normal.woff2", "/fonts/heebo-latin-wght-normal.woff2", "/api.js", "/util.js", "/upload.js", "/barcode.js",
+  "/", "/index.html", "/styles.css", "/app.js", "/settings.js",
+  "/core/api.js", "/core/util.js", "/core/ui.js", "/core/upload.js", "/core/barcode.js", "/core/router.js",
+  "/components/ItemForm.js", "/components/ReviewFlow.js",
+  "/modules/index.js", "/modules/vouchers.js",
+  "/fonts/heebo-hebrew-wght-normal.woff2", "/fonts/heebo-latin-wght-normal.woff2",
   "/manifest.webmanifest", "/icons/icon.svg", "/icons/icon-192.png",
   "/vendor/preact.mjs", "/vendor/hooks.mjs", "/vendor/htm.mjs", "/vendor/pocketbase.mjs",
   "/vendor/qrcode.mjs", "/vendor/JsBarcode.all.min.js",

@@ -1,7 +1,7 @@
-import { h } from "./vendor/preact.mjs"
-import { useEffect, useRef, useState } from "./vendor/hooks.mjs"
-import htm from "./vendor/htm.mjs"
-import qrcode from "./vendor/qrcode.mjs"
+import { h } from "../vendor/preact.mjs"
+import { useEffect, useRef, useState } from "../vendor/hooks.mjs"
+import htm from "../vendor/htm.mjs"
+import qrcode from "../vendor/qrcode.mjs"
 
 const html = htm.bind(h)
 

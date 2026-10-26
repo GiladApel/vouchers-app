@@ -128,6 +128,18 @@ await clickText("button.danger", "מחיקה")
 await page.waitForSelector(".list")
 check("delete returns to list", true)
 
+await page.goto(`${B}/#/m/vouchers/${ids[1]}`, { waitUntil: "networkidle0" })
+await page.waitForSelector(".big-amount")
+check("new detail route works", (await text()).includes("שופרסל"))
+
+await page.goto(`${B}/#/`, { waitUntil: "networkidle0" })
+await page.waitForSelector(".summary")
+await page.click('a[href="#/settings"]')
+await page.waitForSelector(".rule-row")
+t = await text()
+check("settings: alert thresholds, quota and backup sections", t.includes("התראות במייל") && /14, 7, 1/.test(await page.$eval(".rule-row input", (i) => i.value)) && t.includes("מכסת") && t.includes("ייצוא"), t.slice(0, 300))
+await shot("8-settings")
+
 // The deliberate wrong-password login produces exactly one 400.
 const unexpected = errors.filter((e) => !e.includes("status of 400"))
 check("no unexpected console / network errors", unexpected.length === 0 && errors.length <= 1, errors.join("\n"))

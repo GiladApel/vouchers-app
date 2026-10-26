@@ -17,37 +17,56 @@ routerUse((e) => {
   return e.next()
 })
 
-routerAdd("POST", "/api/vouchers/extract", (e) => {
-  const body = e.requestInfo().body
-  const allowed = ["image/jpeg", "image/png", "image/webp", "application/pdf"]
-  if (!allowed.includes(body.media_type) || typeof body.data !== "string" || !body.data) {
-    throw new BadRequestError("סוג קובץ לא נתמך")
-  }
-  // ~8MB of binary once base64-decoded
-  if (body.data.length > 11 * 1024 * 1024) {
-    throw new BadRequestError("הקובץ גדול מדי")
-  }
+// ---------- Ownership + deadlines sync (one block per item collection) ----------
 
-  let res
-  try {
-    res = $http.send({
-      url: $os.getenv("N8N_EXTRACT_URL"),
-      method: "POST",
-      headers: { "content-type": "application/json", "x-webhook-secret": $os.getenv("N8N_WEBHOOK_SECRET") },
-      body: JSON.stringify({ media_type: body.media_type, data: body.data }),
-      timeout: 120,
-    })
-  } catch (err) {
-    e.app.logger().error("extract: n8n request failed", "error", String(err))
-    return e.json(502, { message: "שירות החילוץ לא זמין כרגע" })
-  }
+onRecordCreateRequest((e) => {
+  // Owner always comes from the session; a superuser (admin UI, tests) may set it explicitly.
+  if (e.auth && e.auth.collection().name === "users") e.record.set("owner", e.auth.id)
+  if (!["shared", "private"].includes(e.record.getString("visibility"))) e.record.set("visibility", "shared")
+  return e.next()
+}, "vouchers")
 
-  const out = res.json
-  if (res.statusCode !== 200 || !out || !Array.isArray(out.vouchers)) {
-    e.app.logger().error("extract: bad n8n response", "status", res.statusCode)
-    return e.json(502, { message: (out && out.message) || "החילוץ נכשל" })
+onRecordAfterCreateSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).sync(e.app, "voucher", e.record) } catch (err) {
+    e.app.logger().error("deadlines sync failed", "type", "voucher", "id", e.record.id, "error", String(err))
   }
-  return e.json(200, out)
+  return e.next()
+}, "vouchers")
+
+onRecordAfterUpdateSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).sync(e.app, "voucher", e.record) } catch (err) {
+    e.app.logger().error("deadlines sync failed", "type", "voucher", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "vouchers")
+
+onRecordAfterDeleteSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).remove(e.app, "voucher", e.record.id) } catch (err) {
+    e.app.logger().error("deadlines remove failed", "type", "voucher", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "vouchers")
+
+// ---------- Extraction ----------
+
+routerAdd("POST", "/api/extract", (e) => require(`${__hooks}/lib/extract.js`).handle(e), $apis.requireAuth("users"))
+// Alias for frontends cached before the multi-module change; remove in Phase 4.
+routerAdd("POST", "/api/vouchers/extract", (e) => require(`${__hooks}/lib/extract.js`).handle(e), $apis.requireAuth("users"))
+
+routerAdd("GET", "/api/settings/bulk-mode", (e) => {
+  return e.json(200, require(`${__hooks}/lib/extract.js`).quotaFor(e.app, e.auth.id))
+}, $apis.requireAuth("users"))
+
+// Temporary higher extraction cap for 24h. Each switch-on is a row in quota_overrides (the log); it expires on its own.
+routerAdd("POST", "/api/settings/bulk-mode", (e) => {
+  const until = new Date(Date.now() + 24 * 3600 * 1000).toISOString().replace("T", " ")
+  const rec = new Record(e.app.findCollectionByNameOrId("quota_overrides"))
+  rec.set("user", e.auth.id)
+  rec.set("cap", Number($os.getenv("BULK_DAILY_CAP")) || 300)
+  rec.set("until", until)
+  e.app.save(rec)
+  e.app.logger().info("bulk upload mode enabled", "user", e.auth.id, "until", until)
+  return e.json(200, require(`${__hooks}/lib/extract.js`).quotaFor(e.app, e.auth.id))
 }, $apis.requireAuth("users"))
 
 // Called by n8n over the docker network only (Cloudflare blocks /api/internal/ publicly).
@@ -58,29 +77,8 @@ routerAdd("GET", "/api/internal/alerts/due", (e) => {
 
   const q = e.requestInfo().query
   const today = /^\d{4}-\d{2}-\d{2}$/.test(q.today || "") ? q.today : new DateTime().string().slice(0, 10)
-
-  const vouchers = e.app.findRecordsByFilter("vouchers", "marked_used = false && balance > 0 && expires_at != ''", "expires_at", 500, 0)
-  const items = []
-  for (const v of vouchers) {
-    const expires = v.getString("expires_at").slice(0, 10)
-    const daysLeft = Math.round((Date.parse(expires) - Date.parse(today)) / 864e5)
-    if (daysLeft < 0) continue
-    const threshold = [1, 7, 14].find((t) => daysLeft <= t)
-    if (!threshold) continue
-    try {
-      e.app.findFirstRecordByFilter("alert_log", "voucher = {:v} && threshold = {:t}", { v: v.id, t: threshold })
-      continue
-    } catch (_) {}
-    items.push({
-      id: v.id,
-      store: v.getString("store"),
-      balance: v.getFloat("balance"),
-      currency: v.getString("currency"),
-      expires_at: expires,
-      days_left: daysLeft,
-      threshold,
-    })
-  }
+  // `user` is reserved for per-owner digests once private items exist; ignored by visibleFilter today.
+  const items = require(`${__hooks}/lib/deadlines.js`).dueItems(e.app, today, q.user || null)
   return e.json(200, { items })
 })
 
@@ -90,21 +88,62 @@ routerAdd("POST", "/api/internal/alerts/ack", (e) => {
 
   const items = e.requestInfo().body.items
   if (!Array.isArray(items)) throw new BadRequestError("items required")
-
-  const collection = e.app.findCollectionByNameOrId("alert_log")
-  for (const it of items) {
-    try {
-      const rec = new Record(collection)
-      rec.set("voucher", String(it.id))
-      rec.set("threshold", Number(it.threshold))
-      rec.set("sent_at", new DateTime().string())
-      e.app.save(rec)
-    } catch (_) {
-      // Already logged for this (voucher, threshold): the unique index rejects the duplicate.
-    }
-  }
+  require(`${__hooks}/lib/deadlines.js`).ack(e.app, items)
   return e.noContent(204)
 })
+
+// Rebuilds all deadlines from their items (repair tool, also used by tests to prove the hooks keep them in sync).
+routerAdd("POST", "/api/internal/deadlines/resync", (e) => {
+  const secret = $os.getenv("N8N_WEBHOOK_SECRET")
+  if (!secret || e.request.header.get("X-Webhook-Secret") !== secret) throw new UnauthorizedError("unauthorized")
+  return e.json(200, require(`${__hooks}/lib/deadlines.js`).resyncAll(e.app))
+})
+
+// Counts for migration parity checks; no item contents.
+routerAdd("GET", "/api/internal/stats", (e) => {
+  const secret = $os.getenv("N8N_WEBHOOK_SECRET")
+  if (!secret || e.request.header.get("X-Webhook-Secret") !== secret) throw new UnauthorizedError("unauthorized")
+  const count = (c, f) => { try { return e.app.countRecords(c, ...(f ? [f] : [])) } catch (_) { return null } }
+  let balance = 0
+  const owners = {}
+  for (const v of e.app.findAllRecords("vouchers")) {
+    balance += v.getFloat("balance")
+    const key = v.getString("owner") + "/" + v.getString("visibility")
+    owners[key] = (owners[key] || 0) + 1
+  }
+  return e.json(200, {
+    vouchers: count("vouchers"),
+    voucher_balance: Math.round(balance * 100) / 100,
+    voucher_usage: count("voucher_usage"),
+    voucher_owner_visibility: owners,
+    deadlines: count("deadlines"),
+    deadlines_open: count("deadlines", $dbx.hashExp({ status: "open" })),
+    alert_log: count("alert_log"),
+    alerts_sent: count("alerts_sent"),
+    alert_rules: count("alert_rules"),
+  })
+})
+
+// ---------- Export / import (JSON backup without images) ----------
+
+routerAdd("GET", "/api/export", (e) => {
+  const { visibleFilter } = require(`${__hooks}/lib/deadlines.js`)
+  // TODO(privacy): visibleFilter(e.auth.id) limits vouchers to shared + own once private items are enabled.
+  const filter = "id != ''" + visibleFilter(e.auth.id)
+  const vouchers = e.app.findRecordsByFilter("vouchers", filter, "created", 100000, 0, { viewer: e.auth.id })
+  const ids = {}
+  for (const v of vouchers) ids[v.id] = true
+  const usage = e.app.findAllRecords("voucher_usage").filter((u) => ids[u.getString("voucher")])
+  return e.json(200, {
+    version: 2,
+    exported_at: new DateTime().string(),
+    vouchers,
+    voucher_usage: usage,
+    alert_rules: e.app.findAllRecords("alert_rules"),
+  })
+}, $apis.requireAuth("users"))
+
+routerAdd("POST", "/api/import", (e) => require(`${__hooks}/lib/backup-json.js`).importData(e), $apis.requireAuth("users"))
 
 // Weekly offsite backup, driven by n8n: create a fresh backup, then download it by name.
 routerAdd("POST", "/api/internal/backup/create", (e) => {

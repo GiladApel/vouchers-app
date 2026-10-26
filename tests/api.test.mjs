@@ -136,7 +136,7 @@ const av = {
   d3: await mkv("d3", 3), d1: await mkv("d1", 1), d0: await mkv("d0", 0), past: await mkv("past", -1),
   used: await mkv("used", 3, { marked_used: true }), empty: await mkv("empty", 3, { balance: 0 }), none: await mkv("none", 3, { expires_at: "" }),
 }
-const byStore = (items) => Object.fromEntries(items.map((i) => [i.store, i]))
+const byStore = (items) => Object.fromEntries(items.map((i) => [i.title, i]))
 
 check("alerts due: wrong secret rejected", (await fetch(B + "/api/internal/alerts/due", { headers: { "x-webhook-secret": "nope" } })).status === 401)
 check("alerts due: no secret rejected", (await fetch(B + "/api/internal/alerts/due")).status === 401)
@@ -147,28 +147,166 @@ let m = byStore(due.j.items)
 check("due: thresholds 14/14/7/7/1/1 and nothing else",
   Object.keys(m).sort().join() === "d0,d1,d10,d14,d3,d7" &&
   [m.d14.threshold, m.d10.threshold, m.d7.threshold, m.d3.threshold, m.d1.threshold, m.d0.threshold].join() === "14,14,7,7,1,1",
-  JSON.stringify(due.j.items.map((i) => [i.store, i.threshold])))
-check("due: days_left and fields", m.d3.days_left === 3 && m.d0.days_left === 0 && m.d7.balance === 100 && m.d7.expires_at === plus(7).slice(0, 10) && m.d7.currency === "ILS")
+  JSON.stringify(due.j.items.map((i) => [i.title, i.threshold])))
+check("due: days_left and fields", m.d3.days_left === 3 && m.d0.days_left === 0 && m.d7.amount === 100 && m.d7.due_date === plus(7).slice(0, 10) && m.d7.currency === "ILS" && m.d7.kind === "voucher_expiry" && m.d7.item_type === "voucher" && m.d7.item_id === av.d7 && m.d7.visibility === "shared" && /^[a-z0-9]{15}$/.test(m.d7.owner), JSON.stringify(m.d7))
 
-const ackBody = { items: due.j.items.map((i) => ({ id: i.id, threshold: i.threshold })) }
+const ackBody = { items: due.j.items.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold })) }
 check("ack returns 204", (await internal("POST", "/api/internal/alerts/ack", ackBody)).s === 204)
 due = await internal("GET", `/api/internal/alerts/due?today=${today}`)
-check("after ack nothing is due again", due.j.items.length === 0, JSON.stringify(due.j.items.map((i) => i.store)))
+check("after ack nothing is due again", due.j.items.length === 0, JSON.stringify(due.j.items.map((i) => i.title)))
 check("duplicate ack is harmless", (await internal("POST", "/api/internal/alerts/ack", ackBody)).s === 204)
 
 const tomorrow = new Date(Date.parse(today) + 864e5).toISOString().slice(0, 10)
 due = await internal("GET", `/api/internal/alerts/due?today=${tomorrow}`)
-check("next day: everything already alerted stays quiet", due.j.items.length === 0, JSON.stringify(due.j.items.map((i) => i.store)))
+check("next day: everything already alerted stays quiet", due.j.items.length === 0, JSON.stringify(due.j.items.map((i) => i.title)))
 
 const in3 = new Date(Date.parse(today) + 3 * 864e5).toISOString().slice(0, 10)
 due = await internal("GET", `/api/internal/alerts/due?today=${in3}`)
 m = byStore(due.j.items)
 check("+3 days: d10 escalates 14->7, d3 escalates 7->1, the rest stay quiet",
   Object.keys(m).sort().join() === "d10,d3" && m.d10.threshold === 7 && m.d3.threshold === 1,
-  JSON.stringify(due.j.items.map((i) => [i.store, i.threshold])))
+  JSON.stringify(due.j.items.map((i) => [i.title, i.threshold])))
 check("bad ack body rejected", (await internal("POST", "/api/internal/alerts/ack", { items: "x" })).s === 400)
 for (const id of Object.values(av)) await call("DELETE", `/api/collections/vouchers/records/${id}`, { token })
-check("alert_log cascades with vouchers", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.length === 0)
+check("deleting vouchers removes their deadlines", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.length === 0)
+
+// ===================== Phase 0: shared layer =====================
+const USER_B = { email: "b@test.local", password: "UserBPassw0rd!x" }
+const mkB = await call("POST", "/api/collections/users/records", {
+  token: admin, body: { email: USER_B.email, password: USER_B.password, passwordConfirm: USER_B.password },
+})
+check("second user created", mkB.s === 200, JSON.stringify(mkB.j))
+await new Promise((r) => setTimeout(r, 11000)) // auth rate limit (3 per 10s)
+const tokenB = (await call("POST", "/api/collections/users/auth-with-password", { body: { identity: USER_B.email, password: USER_B.password } })).j?.token
+check("second user can log in", Boolean(tokenB))
+const userA = ok.j.record.id
+const userB = mkB.j.id
+const deadlinesOf = async (id, tk = token) =>
+  (await call("GET", `/api/collections/deadlines/records?filter=${encodeURIComponent(`item_id="${id}"`)}`, { token: tk })).j?.items || []
+
+// --- ownership
+let own = await call("POST", "/api/collections/vouchers/records", {
+  token, body: { store: "own", currency: "ILS", balance: 50, amount: 50, owner: userB, expires_at: plus(20) },
+})
+check("create: owner forced to the session user", own.s === 200 && own.j.owner === userA, JSON.stringify(own.j))
+check("create: visibility defaults to shared", own.j.visibility === "shared")
+const ownId = own.j.id
+check("update: owner can't be changed", (await call("PATCH", `/api/collections/vouchers/records/${ownId}`, { token, body: { owner: userB } })).s >= 400)
+check("update: visibility can be changed", (await call("PATCH", `/api/collections/vouchers/records/${ownId}`, { token, body: { visibility: "private" } })).j?.visibility === "private")
+let dls = await deadlinesOf(ownId)
+check("deadline copies visibility change", dls.length === 1 && dls[0].visibility === "private" && dls[0].owner === userA, JSON.stringify(dls))
+await call("PATCH", `/api/collections/vouchers/records/${ownId}`, { token, body: { visibility: "shared" } })
+
+// --- deadline sync
+dls = await deadlinesOf(ownId)
+check("deadline created on voucher create", dls.length === 1 && dls[0].kind === "voucher_expiry" && dls[0].status === "open" && dls[0].due_date.slice(0, 10) === plus(20).slice(0, 10) && dls[0].title === "own" && dls[0].amount === 50, JSON.stringify(dls))
+await call("PATCH", `/api/collections/vouchers/records/${ownId}`, { token, body: { expires_at: plus(40), store: "own2" } })
+dls = await deadlinesOf(ownId)
+check("deadline follows expiry and title edits", dls[0]?.due_date.slice(0, 10) === plus(40).slice(0, 10) && dls[0]?.title === "own2", JSON.stringify(dls))
+await call("PATCH", `/api/collections/vouchers/records/${ownId}`, { token, body: { marked_used: true } })
+check("marked used -> deadline done", (await deadlinesOf(ownId))[0]?.status === "done")
+await call("PATCH", `/api/collections/vouchers/records/${ownId}`, { token, body: { marked_used: false } })
+check("unmarked -> deadline open again", (await deadlinesOf(ownId))[0]?.status === "open")
+await call("POST", `/api/vouchers/${ownId}/balance`, { token, body: { mode: "use", amount: 50 } })
+dls = await deadlinesOf(ownId)
+check("balance used up via route -> deadline done, amount 0", dls[0]?.status === "done" && dls[0]?.amount === 0, JSON.stringify(dls))
+await call("PATCH", `/api/collections/vouchers/records/${ownId}`, { token, body: { expires_at: "" } })
+check("expiry cleared -> deadline removed", (await deadlinesOf(ownId)).length === 0)
+check("deadlines not writable by users", (await call("POST", "/api/collections/deadlines/records", {
+  token, body: { item_type: "voucher", item_id: ownId, kind: "voucher_expiry", due_date: plus(5), status: "open", visibility: "shared", owner: userA },
+})).s >= 400)
+await call("PATCH", `/api/collections/vouchers/records/${ownId}`, { token, body: { expires_at: plus(9) } })
+const statsBefore = (await internal("GET", "/api/internal/stats")).j
+const rs = await internal("POST", "/api/internal/deadlines/resync")
+const statsAfter = (await internal("GET", "/api/internal/stats")).j
+check("resync is a no-op when hooks kept deadlines in sync", rs.j?.orphans === 0 && statsBefore.deadlines === statsAfter.deadlines && statsBefore.deadlines_open === statsAfter.deadlines_open, JSON.stringify([rs.j, statsBefore, statsAfter]))
+
+// --- shared account: both users see everything (current setup)
+const listB = await call("GET", "/api/collections/vouchers/records?perPage=500", { token: tokenB })
+check("user B sees user A's voucher", listB.j?.items?.some((v) => v.id === ownId), JSON.stringify(listB.j?.items?.map((v) => v.id)))
+check("user B sees user A's deadline", (await deadlinesOf(ownId, tokenB)).length === 1)
+const expB = await call("GET", "/api/export", { token: tokenB })
+check("user B's export includes user A's voucher", expB.s === 200 && expB.j.vouchers.some((v) => v.id === ownId))
+
+// --- future privacy (run with PRIVACY_TESTS=1 after switching the rules in CLAUDE.md)
+if (process.env.PRIVACY_TESTS === "1") {
+  const priv = (await call("POST", "/api/collections/vouchers/records", {
+    token, body: { store: "private-a", currency: "ILS", balance: 10, visibility: "private", expires_at: plus(2) },
+  })).j
+  const listPB = await call("GET", "/api/collections/vouchers/records?perPage=500", { token: tokenB })
+  check("privacy: B can't list A's private voucher", !listPB.j?.items?.some((v) => v.id === priv.id))
+  check("privacy: B can't view A's private voucher", (await call("GET", `/api/collections/vouchers/records/${priv.id}`, { token: tokenB })).s === 404)
+  check("privacy: B can't see A's private deadline", (await deadlinesOf(priv.id, tokenB)).length === 0)
+  check("privacy: not in B's alerts digest", !(await internal("GET", `/api/internal/alerts/due?today=${today}&user=${userB}`)).j.items.some((i) => i.item_id === priv.id))
+  check("privacy: not in B's export", !(await call("GET", "/api/export", { token: tokenB })).j.vouchers.some((v) => v.id === priv.id))
+  const home = await call("GET", "/api/home", { token: tokenB })
+  if (home.s === 200 && home.j && typeof home.j === "object") check("privacy: not on B's home screen", !JSON.stringify(home.j).includes(priv.id))
+  check("privacy: A still sees own private voucher", (await call("GET", `/api/collections/vouchers/records/${priv.id}`, { token })).s === 200)
+  await call("DELETE", `/api/collections/vouchers/records/${priv.id}`, { token })
+} else {
+  console.log("SKIP privacy tests (set PRIVACY_TESTS=1 once the visibility rule is enabled)")
+}
+
+// --- export / import
+const exp = await call("GET", "/api/export", { token })
+check("export: version 2 with vouchers, usage and alert rules", exp.s === 200 && exp.j.version === 2 && Array.isArray(exp.j.voucher_usage) && exp.j.alert_rules.length === 5)
+check("export requires login", (await call("GET", "/api/export")).s === 401)
+const exportedOwn = exp.j.vouchers.find((v) => v.id === ownId)
+const usageCount = exp.j.voucher_usage.filter((u) => u.voucher === ownId).length
+check("export includes the voucher's usage history", usageCount === 1, `${usageCount}`)
+await call("DELETE", `/api/collections/vouchers/records/${ownId}`, { token })
+let imp = await call("POST", "/api/import", { token, body: { dry_run: true, data: exp.j } })
+check("import dry run: would recreate only the deleted voucher and its usage", imp.s === 200 && imp.j.created.vouchers === 1 && imp.j.created.voucher_usage === 1 && imp.j.skipped_existing.vouchers === exp.j.vouchers.length - 1, JSON.stringify(imp.j))
+check("dry run writes nothing", (await call("GET", `/api/collections/vouchers/records/${ownId}`, { token })).s === 404)
+imp = await call("POST", "/api/import", { token, body: { dry_run: false, data: exp.j } })
+const back = await call("GET", `/api/collections/vouchers/records/${ownId}`, { token })
+check("import restores the voucher with the same id and fields", imp.s === 200 && back.s === 200 && back.j.store === exportedOwn.store && back.j.balance === exportedOwn.balance && back.j.owner === userA, JSON.stringify([imp.j, back.j]))
+check("import restores usage history", (await call("GET", `/api/collections/voucher_usage/records?filter=${encodeURIComponent(`voucher="${ownId}"`)}`, { token })).j.totalItems === 1)
+check("import rebuilds the deadline through the hooks", (await deadlinesOf(ownId)).length === 1)
+imp = await call("POST", "/api/import", { token, body: { dry_run: false, data: exp.j } })
+check("re-import creates nothing (idempotent)", imp.s === 200 && imp.j.created.vouchers === 0 && imp.j.created.voucher_usage === 0)
+const badExport = { ...exp.j, vouchers: [{ ...exportedOwn, id: "zzzzzzzzzzzzzzz", currency: "XXX" }] }
+imp = await call("POST", "/api/import", { token, body: { dry_run: false, data: badExport } })
+check("invalid import rejected with errors and nothing written", imp.s === 400 && imp.j.errors.length === 1 && (await call("GET", "/api/collections/vouchers/records/zzzzzzzzzzzzzzz", { token })).s === 404, JSON.stringify(imp.j))
+check("import requires login", (await call("POST", "/api/import", { body: { data: exp.j } })).s === 401)
+
+// --- alert rules
+const rulesList = (await call("GET", "/api/collections/alert_rules/records", { token })).j?.items || []
+const vrule = rulesList.find((r) => r.kind === "voucher_expiry")
+check("alert rules readable, voucher default 14/7/1", JSON.stringify(vrule?.thresholds) === "[14,7,1]", JSON.stringify(vrule))
+check("alert rule thresholds editable", (await call("PATCH", `/api/collections/alert_rules/records/${vrule.id}`, { token, body: { thresholds: [10, 2] } })).j?.thresholds?.join() === "10,2")
+check("alert rule kind not editable", (await call("PATCH", `/api/collections/alert_rules/records/${vrule.id}`, { token, body: { kind: "warranty_end" } })).s >= 400)
+check("alert rules can't be created", (await call("POST", "/api/collections/alert_rules/records", { token, body: { kind: "voucher_expiry", thresholds: [1], enabled: true } })).s >= 400)
+await call("PATCH", `/api/collections/alert_rules/records/${vrule.id}`, { token, body: { thresholds: [14, 7, 1] } })
+
+// --- extraction routing + quota (raise the IP rate limit first so only the quota can say 429)
+const settingsAdm = (await call("GET", "/api/settings", { token: admin })).j
+const raised = settingsAdm.rateLimits.rules.map((r) => (r.label.includes("extract") ? { ...r, maxRequests: 1000 } : r))
+await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: { ...settingsAdm.rateLimits, rules: raised } } })
+check("extract: documents are never sent to AI", (await call("POST", "/api/extract", { token, body: { module: "document", media_type: "image/jpeg", data: "AAAA" } })).s === 400)
+check("extract: unknown module rejected", (await call("POST", "/api/extract", { token, body: { module: "warranty", media_type: "image/jpeg", data: "AAAA" } })).s === 400)
+const ex = await call("POST", "/api/extract", { token, body: { module: "auto", media_type: "image/png", data: "AAAA" } })
+check("extract: auto resolves to voucher, new shape plus legacy key", ex.s === 200 && ex.j.module === "voucher" && ex.j.items?.[0]?.media === "image/png" && Array.isArray(ex.j.vouchers), JSON.stringify(ex.j))
+let quota = (await call("GET", "/api/settings/bulk-mode", { token })).j
+check("quota reports used/cap", quota.cap > 0 && quota.used >= 1 && quota.until === "", JSON.stringify(quota))
+const extractOnce = () => call("POST", "/api/extract", { token, body: { media_type: "image/png", data: "AAAA" } })
+let r429
+for (let i = quota.used; i <= quota.cap; i++) r429 = await extractOnce()
+check(`quota: 429 after the daily cap (${quota.cap})`, r429.s === 429 && /מכסה/.test(r429.j?.message || ""), JSON.stringify(r429))
+const bulk = await call("POST", "/api/settings/bulk-mode", { token })
+check("bulk mode raises the cap for 24h", bulk.s === 200 && bulk.j.cap > quota.cap && bulk.j.until > new Date().toISOString().replace("T", " "), JSON.stringify(bulk.j))
+check("bulk mode: extraction allowed again", (await extractOnce()).s === 200)
+quota = (await call("GET", "/api/settings/bulk-mode", { token })).j
+for (let i = quota.used; i <= quota.cap; i++) r429 = await extractOnce()
+check(`bulk mode: 429 after the raised cap (${quota.cap})`, r429.s === 429)
+check("bulk mode is per user (B unaffected)", (await call("GET", "/api/settings/bulk-mode", { token: tokenB })).j.until === "")
+await call("POST", "/api/collections/quota_overrides/records", { token: admin, body: { user: userB, cap: 999, until: "2020-01-01 00:00:00.000Z" } })
+const qB = (await call("GET", "/api/settings/bulk-mode", { token: tokenB })).j
+check("expired bulk mode no longer applies", qB.until === "" && qB.cap < 999, JSON.stringify(qB))
+check("quota tables not readable by users", (await call("GET", "/api/collections/usage_counters/records", { token })).s === 403 && (await call("GET", "/api/collections/quota_overrides/records", { token })).s === 403)
+check("bulk mode requires login", (await call("POST", "/api/settings/bulk-mode")).s === 401)
+await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: settingsAdm.rateLimits } })
+await call("DELETE", `/api/collections/vouchers/records/${ownId}`, { token })
 
 // --- weekly backup routes
 check("backup create: no secret rejected", (await fetch(B + "/api/internal/backup/create", { method: "POST" })).status === 401)

@@ -334,3 +334,11 @@ button.summary-chip.alert { background: #fff; color: #b91c1c; font-weight: 700; 
 .register-text { font: 700 1.8rem/1.2 ui-monospace, Consolas, monospace; letter-spacing: .08em; word-break: break-all; text-align: center; }
 .register-pin { font: 600 1.3rem ui-monospace, Consolas, monospace; }
 .register-hint { color: #888; font-size: .85rem; position: absolute; bottom: calc(16px + env(safe-area-inset-bottom)); }
+
+/* ---------- Settings ---------- */
+
+.brand > div { display: flex; align-items: center; gap: 2px; }
+.section-title { font-size: 1.05rem; margin-bottom: 4px; }
+.rule-row { display: grid; grid-template-columns: 1fr auto auto; align-items: end; gap: 10px; margin-top: 12px; }
+label.check { display: inline-flex; align-items: center; gap: 6px; padding-bottom: 12px; color: var(--text); }
+label.check input { width: auto; margin: 0; }

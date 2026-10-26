@@ -1,0 +1,132 @@
+// JSON import for the export produced by GET /api/export. All-or-nothing, never overwrites existing records.
+
+const ID = /^[a-z0-9]{15}$/
+const DATE = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2}(\.\d{3})?Z)?$/
+const MAX_BYTES = 5 * 1024 * 1024
+
+const isNum = (n) => typeof n === "number" && isFinite(n)
+const str = (s, max) => typeof s === "string" && s.length <= max
+const optDate = (s) => s === undefined || s === null || s === "" || (typeof s === "string" && DATE.test(s))
+
+function validateVoucher(v) {
+  const errs = []
+  if (!v || !ID.test(v.id)) errs.push("bad id")
+  if (!str(v.store, 200) || !v.store.trim()) errs.push("store")
+  if (!isNum(v.balance) || v.balance < 0) errs.push("balance")
+  if (v.amount !== undefined && v.amount !== null && (!isNum(v.amount) || v.amount < 0)) errs.push("amount")
+  if (!["ILS", "USD", "EUR"].includes(v.currency)) errs.push("currency")
+  if (!optDate(v.expires_at)) errs.push("expires_at")
+  if (v.barcode_type && !["qr", "code128", "ean13", "code39", "none"].includes(v.barcode_type)) errs.push("barcode_type")
+  for (const [k, max] of [["code", 500], ["pin", 100], ["barcode_value", 2000], ["notes", 5000]]) {
+    if (v[k] !== undefined && v[k] !== null && !str(v[k], max)) errs.push(k)
+  }
+  if (v.visibility !== undefined && !["shared", "private"].includes(v.visibility)) errs.push("visibility")
+  return errs
+}
+
+function validateUsage(u) {
+  const errs = []
+  if (!u || !ID.test(u.id)) errs.push("bad id")
+  if (!ID.test(u.voucher || "")) errs.push("voucher")
+  if (!["use", "adjust"].includes(u.kind)) errs.push("kind")
+  if (!isNum(u.amount)) errs.push("amount")
+  if (!isNum(u.balance_after) || u.balance_after < 0) errs.push("balance_after")
+  if (!u.used_at || !DATE.test(u.used_at)) errs.push("used_at")
+  if (u.note !== undefined && u.note !== null && !str(u.note, 500)) errs.push("note")
+  return errs
+}
+
+function exists(app, collection, id) {
+  try {
+    app.findRecordById(collection, id)
+    return true
+  } catch (_) {
+    return false
+  }
+}
+
+function userExists(app, id) {
+  return typeof id === "string" && ID.test(id) && exists(app, "users", id)
+}
+
+function importData(e) {
+  if (e.request.contentLength > MAX_BYTES) throw new BadRequestError("הקובץ גדול מדי (מקסימום 5MB)")
+  const body = e.requestInfo().body
+  const dryRun = body.dry_run !== false
+  const data = body.data || {}
+  if (![1, 2].includes(data.version)) throw new BadRequestError("קובץ גיבוי לא מוכר")
+  const vouchers = Array.isArray(data.vouchers) ? data.vouchers : []
+  const usage = Array.isArray(data.voucher_usage) ? data.voucher_usage : []
+  const rules = Array.isArray(data.alert_rules) ? data.alert_rules : []
+
+  const errors = []
+  const plan = { vouchers: [], voucher_usage: [], alert_rules: [] }
+  const skipped = { vouchers: 0, voucher_usage: 0 }
+  const voucherIds = {}
+
+  vouchers.forEach((v, i) => {
+    const errs = validateVoucher(v)
+    if (errs.length) return errors.push(`vouchers[${i}]: ${errs.join(", ")}`)
+    voucherIds[v.id] = true
+    if (exists(e.app, "vouchers", v.id)) return skipped.vouchers++
+    plan.vouchers.push(v)
+  })
+  usage.forEach((u, i) => {
+    const errs = validateUsage(u)
+    if (!errs.length && !voucherIds[u.voucher] && !exists(e.app, "vouchers", u.voucher)) errs.push("voucher not found")
+    if (errs.length) return errors.push(`voucher_usage[${i}]: ${errs.join(", ")}`)
+    if (exists(e.app, "voucher_usage", u.id)) return skipped.voucher_usage++
+    plan.voucher_usage.push(u)
+  })
+  rules.forEach((r, i) => {
+    const ok = r && typeof r.kind === "string" && Array.isArray(r.thresholds) &&
+      r.thresholds.every((t) => Number.isInteger(t) && t >= 0 && t <= 365) && typeof r.enabled === "boolean"
+    if (!ok) return errors.push(`alert_rules[${i}]: invalid`)
+    plan.alert_rules.push(r)
+  })
+
+  const summary = {
+    dry_run: dryRun,
+    created: { vouchers: plan.vouchers.length, voucher_usage: plan.voucher_usage.length },
+    skipped_existing: skipped,
+    alert_rules_updated: plan.alert_rules.length,
+    errors,
+  }
+  if (errors.length) return e.json(400, summary)
+  if (dryRun) return e.json(200, summary)
+
+  e.app.runInTransaction((tx) => {
+    const vc = tx.findCollectionByNameOrId("vouchers")
+    for (const v of plan.vouchers) {
+      const r = new Record(vc)
+      r.set("id", v.id)
+      for (const k of ["store", "amount", "balance", "currency", "expires_at", "code", "pin", "barcode_type", "barcode_value", "notes", "marked_used"]) {
+        if (v[k] !== undefined && v[k] !== null) r.set(k, v[k])
+      }
+      r.set("visibility", v.visibility || "shared")
+      // Keep the original owner when that user still exists, otherwise the importing user owns it.
+      r.set("owner", userExists(tx, v.owner) ? v.owner : e.auth.id)
+      tx.save(r)
+    }
+    const uc = tx.findCollectionByNameOrId("voucher_usage")
+    for (const u of plan.voucher_usage) {
+      const r = new Record(uc)
+      r.set("id", u.id)
+      for (const k of ["voucher", "kind", "amount", "balance_after", "note", "used_at"]) {
+        if (u[k] !== undefined && u[k] !== null) r.set(k, u[k])
+      }
+      tx.save(r)
+    }
+    for (const rule of plan.alert_rules) {
+      try {
+        const r = tx.findFirstRecordByFilter("alert_rules", "kind = {:k}", { k: rule.kind })
+        r.set("thresholds", rule.thresholds)
+        r.set("enabled", rule.enabled)
+        tx.save(r)
+      } catch (_) {}
+    }
+  })
+  return e.json(200, summary)
+}
+
+module.exports = { importData }

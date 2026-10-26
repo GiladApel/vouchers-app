@@ -129,7 +129,7 @@ const alerts = {
         genericAuthType: "httpHeaderAuth",
         sendBody: true,
         specifyBody: "json",
-        jsonBody: "={{ JSON.stringify({ items: $('Build email').first().json.items.map((i) => ({ id: i.id, threshold: i.threshold })) }) }}",
+        jsonBody: "={{ JSON.stringify({ items: $('Build email').first().json.items.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold })) }) }}",
         options: { timeout: 20000 },
       },
       credentials: SECRET_CREDENTIAL,

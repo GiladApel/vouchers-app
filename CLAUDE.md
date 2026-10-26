@@ -1,6 +1,6 @@
 # Vouchers: handoff for a new session
 
-Gilad's personal voucher/gift-card tracker. Hebrew RTL mobile PWA at https://vouchers.giladautomation.com. Gilad writes Hebrew; replies in Hebrew are fine, keep them short and direct.
+Gilad's personal app, growing from a voucher tracker into one app with modules (vouchers, then warranties, subscriptions, documents, unified home). The approved multi-module plan is in `~/.claude/plans/pasted-content-id-f20a-sparkling-rainbow.md`. Hebrew RTL mobile PWA at https://vouchers.giladautomation.com. Gilad writes Hebrew; replies in Hebrew are fine, keep them short and direct.
 
 **Never print, log or commit secrets** (passwords, `N8N_WEBHOOK_SECRET`, API keys). Ask before changing the server, n8n instance or Cloudflare. Nothing here may be deleted without asking.
 
@@ -13,17 +13,22 @@ Phone PWA ─ Cloudflare (WAF) ─ tunnel ─> PocketBase :8090 (container vouch
         n8n (container n8n, same server): extraction (Gemini), daily email, weekly Drive backup
 ```
 - Auth is PocketBase email/password only. No signup (`users` create rule is null). Every collection rule requires a logged-in user. Gilad creates users.
-- **The data model is single-tenant: every logged-in user sees ALL vouchers (shared account by design).** Separate per-user data would need an `owner` field, rule changes and ownership checks in `pb_hooks/main.pb.js` and the alerts workflow.
+- **Shared account by design: every logged-in user sees everything.** Every item collection (and `deadlines`) already has `owner` (set by the create hook from the session, can't be changed: `@request.body.owner:isset = false`) and `visibility` (`shared`|`private`, default shared). Nothing filters on them yet.
+- **Turning privacy on later (no data migration):** set listRule/viewRule (and update/delete) of each item collection and `deadlines` to
+  `@request.auth.id != "" && (visibility = "shared" || owner = @request.auth.id)`
+  then fill in `visibleFilter()` in `pb_hooks/lib/deadlines.js` (the `TODO(privacy)` marker, used by alerts due, export and later /api/home), have the alerts workflow send one digest per user (shared items to everyone, private items to their owner; `due` already returns `visibility` and `owner`, and accepts `?user=`), and run `PRIVACY_TESTS=1 node tests/api.test.mjs`.
+- **Deadlines index**: `deadlines` holds one row per (item, kind) with the due date; `pb_hooks/lib/deadlines.js` keeps it in sync from after-create/update/delete hooks and is the only thing alerts read. Thresholds per kind live in `alert_rules` (editable in `#/settings`); `alerts_sent` dedupes per (deadline, due_date, threshold). `POST /api/internal/deadlines/resync` rebuilds it; `GET /api/internal/stats` gives counts for parity checks. The old `alert_log` collection is unused and is dropped in Phase 4.
 - Balance changes only through `POST /api/vouchers/{id}/balance` (transaction + `voucher_usage` log); a plain PATCH with `balance` is rejected by the update rule.
-- `/api/internal/*` (alerts, backup) uses header `X-Webhook-Secret` = `N8N_WEBHOOK_SECRET` from `/opt/vouchers/.env`; Cloudflare blocks it publicly, n8n reaches it at `http://pocketbase:8090`.
+- AI extraction: `POST /api/extract {module, media_type, data}` (`pb_hooks/lib/extract.js`), per-user daily cap 60 (`usage_counters`), "bulk upload mode" raises it to 300 for 24h (`quota_overrides`, rows are the log). `module: "document"` is always rejected: documents are never sent to any AI provider. `/api/vouchers/extract` is a temporary alias for cached old frontends (remove in Phase 4).
+- `/api/internal/*` (alerts, backup, stats, resync) uses header `X-Webhook-Secret` = `N8N_WEBHOOK_SECRET` from `/opt/vouchers/.env`; Cloudflare blocks it publicly, n8n reaches it at `http://pocketbase:8090`.
 
 ## Repo map
-- `pb_migrations/1761480000_init.js`: collections (`vouchers`, `voucher_usage`, `alert_log`), API rules, rate limits, daily auto-backup (keep 7).
-- `pb_hooks/main.pb.js`: security headers/CSP, `/api/vouchers/extract` (proxy to n8n), balance route, `/api/internal/alerts/{due,ack}`, `/api/internal/backup/{create,name}`.
-- `pb_public/`: Preact + htm, no build step. `app.js` screens, `ui.js` icons/avatars/toasts, `api.js`, `util.js`, `upload.js`, `barcode.js`, `sw.js`, `vendor/` pinned libs, `fonts/` Heebo.
+- `pb_migrations/1761480000_init.js`: vouchers, voucher_usage, alert_log (legacy), settings. `1762000000_modules_shared_layer.js`: owner/visibility on vouchers (backfilled to Gilad), deadlines, alert_rules, alerts_sent, usage_counters, quota_overrides, rate limits.
+- `pb_hooks/main.pb.js`: headers/CSP, ownership + deadline sync hooks per collection, extract, bulk mode, balance, alerts due/ack, resync, stats, export/import, backup. Logic lives in `pb_hooks/lib/` (`deadlines.js`, `extract.js`, `backup-json.js`), loaded with `require` of `${__hooks}/lib/...` inside handlers.
+- `pb_public/`: Preact + htm, no build step. `app.js` = shell/router; `core/` (api, router, util, ui, upload, barcode); `components/` (`ItemForm` renders a module's field config, `ReviewFlow` = shared add/extract/review flow); `modules/index.js` registry + one file per module (`vouchers.js` holds its list/detail/register screens and config; `extraction: null` means manual-only); `settings.js`; `sw.js` (keep its SHELL list complete: `tests/shell-list.test.mjs`).
 - `n8n/`: source of the workflows. Edit `*.js` and `build-workflow.mjs`, run `node n8n/build-workflow.mjs`, then re-import. **The live workflows can be edited in the n8n UI, so check the live version (n8n MCP `n8n_get_workflow`) before overwriting.**
 - `deploy/`: Dockerfile, `setup-server.sh`, `change-password.sh` (superuser + app user), `set-user-password.sh EMAIL` (create/reset an app user).
-- `tests/`: `api.test.mjs` (58 checks), `e2e.mjs` (browser), `design-shots.mjs`, `set-user-password.test.sh`.
+- `tests/`: `api.test.mjs` (103 checks + flagged privacy checks), `e2e.mjs` (19 browser checks), `shell-list.test.mjs`, `design-shots.mjs`, `set-user-password.test.sh`.
 
 ## Server (ssh alias `do-server`, DigitalOcean, ~1GB RAM, tight)
 - `/opt/vouchers/{pb_data,pb_public,pb_hooks,pb_migrations,deploy,.env}`; `.env` is chmod 600. Old frontend copy: `pb_public.bak-v1`.
@@ -41,19 +46,20 @@ Phone PWA ─ Cloudflare (WAF) ─ tunnel ─> PocketBase :8090 (container vouch
 Credentials (by name/ID): "Vouchers webhook secret" BFsnGgHn5JSjnyB0 (Header Auth `x-webhook-secret`), "Google Gemini(PaLM) Api account 2" N5RLZL0pIzlHYbZc, "Gmail account" akNbqJm5Bbwcfr63, "Google Drive account" WZLhXJrXSIfyZCbW. Other workflows on the instance belong to Gilad's other projects; do not touch them.
 
 ## Run and test
-- Local: `.bin/pocketbase.exe` (v0.40.6, gitignored; verify checksum from the release page). `superuser upsert` then `serve --dir=<temp> --publicDir=pb_public --hooksDir=pb_hooks --migrationsDir=pb_migrations`; the API tests expect port 8095, `N8N_WEBHOOK_SECRET=testsecret` and a mock n8n on 5679 (see how `tests/api.test.mjs` is used). Start from a fresh data dir: the tests are not idempotent.
+- Local: `.bin/pocketbase.exe` (v0.40.6, gitignored; verify checksum from the release page). `superuser upsert` then `serve --dir=<temp> --publicDir=pb_public --hooksDir=pb_hooks --migrationsDir=pb_migrations`; the API tests expect port 8095, env `N8N_WEBHOOK_SECRET=testsecret EXTRACT_DAILY_CAP=5 BULK_DAILY_CAP=8` (small caps keep the quota test fast; it adapts to any cap), and a mock n8n on 5679 that requires header `x-webhook-secret: testsecret` and answers `{readable:true, issue:null, vouchers:[{store:"Test", media:<media_type>}]}`. Start from a fresh data dir: the tests are not idempotent. Before deploying a migration, run it on a local copy of the latest backup zip and compare counts (`/api/internal/stats`).
 - Auth endpoints allow 3 attempts / 10 s per IP; repeated login tests will hit 429.
 - Browser tests use puppeteer-core with Edge (`npm i` outside the repo).
 
 ## Deploy
-Frontend: `scp -r pb_public/. do-server:/opt/vouchers/pb_public/` (no restart). Hooks/migrations: scp then `docker restart vouchers-pb`. Before a risky frontend change, copy the live `pb_public` to a `.bak` folder and tag git. Git: `master` = deployed state, tags `v1.0-deployed`, `v1.1-design`; remote is the private repo GiladApel/vouchers-app.
+Frontend: `scp -r pb_public/. do-server:/opt/vouchers/pb_public/` (no restart). Hooks/migrations: scp then `docker restart vouchers-pb`. Before a risky frontend change, copy the live `pb_public` to a `.bak` folder and tag git. Git: `master` = deployed state, tags `v1.0-deployed`, `v1.1-design`, `v1.2-pre-modules`, `v1.2-phase0`; remote is the private repo GiladApel/vouchers-app.
 
 ## Gotchas
 - Cloudflare rewrites `Cache-Control` on static files to 4h, so `sw.js` fetches with `cache: "no-cache"`; keep that. Bump the `CACHE` version in `sw.js` when the shell file list changes.
-- Free Gemini tier may use uploaded files for training; Gilad was told.
+- Free Gemini tier may use uploaded files for training; Gilad accepted that for vouchers/warranties/subscriptions. Documents never go to AI.
+- **Backups** (weekly zip to Drive + the 7 daily ones on the server) include every uploaded file, including personal documents once that module exists. They are protected only by Gilad's Google account and the server; no encryption by Gilad's decision. Encryption can be added later in the backup workflow (encrypt the zip before upload) without other changes.
 - Temporary voucher codes (e.g. BuyMe) are intentionally left empty; not an extraction bug.
 - The auto-mode permission classifier blocks creating admin accounts or running test users on the production server; test such things locally.
 - Windows checkouts must keep LF endings (`.gitattributes`); CRLF breaks the shell scripts.
 
 ## State and next ideas
-Done and live (2026-10-26): V1 (upload, extract, review, save, list, detail, balance log, register mode, PWA), email alerts, redesign, weekly Drive backup, user scripts. All three Vouchers workflows are active. Gilad changed his own password and created a second shared user, sapirkfir07@gmail.com, with `set-user-password.sh` (not independently verified by Claude; passwords are never known to Claude). Open: optional JSON export/import; no in-app password change; no per-user data separation (see Architecture).
+Done and live (2026-10-26): V1 (upload, extract, review, save, list, detail, balance log, register mode, PWA), email alerts, redesign, weekly Drive backup, user scripts. All three Vouchers workflows are active. Gilad changed his own password and created a second shared user, sapirkfir07@gmail.com, with `set-user-password.sh` (not independently verified by Claude; passwords are never known to Claude). Phase 0 of the multi-module plan done 2026-10-26 (shared layer: deadlines, alert rules, quota + bulk mode, export/import, owner/visibility, frontend split into core/components/modules; vouchers unchanged for the user). Next: Phase 1 warranties. Open: no in-app password change; privacy rule not enabled (ready, see Architecture).

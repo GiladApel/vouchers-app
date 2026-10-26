@@ -1,0 +1,160 @@
+// Shared deadlines index: every module describes its dates here; alerts and (later) the home screen read only `deadlines`.
+
+const TYPES = {
+  voucher: {
+    collection: "vouchers",
+    specs: (r) => [{
+      kind: "voucher_expiry",
+      date: r.getString("expires_at").slice(0, 10),
+      open: !r.getBool("marked_used") && r.getFloat("balance") > 0,
+      title: r.getString("store"),
+      amount: r.getFloat("balance"),
+      currency: r.getString("currency"),
+    }],
+  },
+}
+
+// TODO(privacy): when private items are enabled, return
+//   ` && (visibility = 'shared' || owner = {:viewer})`
+// and pass { viewer: userId } in the filter params. Everything is shared today, so no extra condition.
+function visibleFilter(userId) {
+  return ""
+}
+
+function find(app, type, id, kind) {
+  try {
+    return app.findFirstRecordByFilter("deadlines", "item_type = {:t} && item_id = {:id} && kind = {:k}", { t: type, id, k: kind })
+  } catch (_) {
+    return null
+  }
+}
+
+function sync(app, type, record) {
+  const def = TYPES[type]
+  if (!def) throw new Error("unknown item type " + type)
+  const collection = app.findCollectionByNameOrId("deadlines")
+  for (const s of def.specs(record)) {
+    let d = find(app, type, record.id, s.kind)
+    if (!s.date) {
+      if (d) app.delete(d)
+      continue
+    }
+    if (!d) d = new Record(collection)
+    d.set("item_type", type)
+    d.set("item_id", record.id)
+    d.set("kind", s.kind)
+    d.set("due_date", s.date + " 00:00:00.000Z")
+    d.set("title", s.title)
+    d.set("amount", s.amount)
+    d.set("currency", s.currency)
+    d.set("status", s.open ? "open" : "done")
+    d.set("visibility", record.getString("visibility") || "shared")
+    d.set("owner", record.getString("owner"))
+    app.save(d)
+  }
+}
+
+function remove(app, type, id) {
+  for (const d of app.findRecordsByFilter("deadlines", "item_type = {:t} && item_id = {:id}", "", 100, 0, { t: type, id })) {
+    app.delete(d)
+  }
+}
+
+// Rebuilds every deadline from its item and drops orphans. Returns counts for verification.
+function resyncAll(app) {
+  let synced = 0
+  let orphans = 0
+  for (const [type, def] of Object.entries(TYPES)) {
+    const ids = {}
+    for (const r of app.findAllRecords(def.collection)) {
+      sync(app, type, r)
+      ids[r.id] = true
+      synced++
+    }
+    for (const d of app.findRecordsByFilter("deadlines", "item_type = {:t}", "", 10000, 0, { t: type })) {
+      if (!ids[d.getString("item_id")]) {
+        app.delete(d)
+        orphans++
+      }
+    }
+  }
+  return { synced, orphans }
+}
+
+function rulesByKind(app) {
+  const out = {}
+  for (const r of app.findAllRecords("alert_rules")) {
+    let t = r.get("thresholds")
+    try { t = JSON.parse(String(t)) } catch (_) {}
+    out[r.getString("kind")] = {
+      enabled: r.getBool("enabled"),
+      thresholds: (Array.isArray(t) ? t : []).map(Number).filter((n) => n >= 0).sort((a, b) => a - b),
+    }
+  }
+  return out
+}
+
+// Items to alert about on `today` (YYYY-MM-DD): smallest threshold reached and not yet sent for this due date.
+function dueItems(app, today, userId) {
+  const rules = rulesByKind(app)
+  const items = []
+  const list = app.findRecordsByFilter("deadlines", "status = 'open' && due_date >= {:today}" + visibleFilter(userId),
+    "due_date", 2000, 0, { today: today + " 00:00:00.000Z", viewer: userId || "" })
+  for (const d of list) {
+    const rule = rules[d.getString("kind")]
+    if (!rule || !rule.enabled) continue
+    const due = d.getString("due_date").slice(0, 10)
+    if (d.getString("snoozed_until").slice(0, 10) > today) continue
+    if (d.getString("dismissed_due").slice(0, 10) === due) continue
+    const daysLeft = Math.round((Date.parse(due) - Date.parse(today)) / 864e5)
+    const threshold = rule.thresholds.find((t) => daysLeft <= t)
+    if (threshold === undefined) continue
+    try {
+      app.findFirstRecordByFilter("alerts_sent", "deadline = {:d} && due_date = {:due} && threshold = {:t}",
+        { d: d.id, due: d.getString("due_date"), t: threshold })
+      continue
+    } catch (_) {}
+    items.push({
+      deadline_id: d.id,
+      item_type: d.getString("item_type"),
+      item_id: d.getString("item_id"),
+      kind: d.getString("kind"),
+      title: d.getString("title"),
+      due_date: due,
+      days_left: daysLeft,
+      threshold,
+      amount: d.getFloat("amount"),
+      currency: d.getString("currency"),
+      visibility: d.getString("visibility"),
+      owner: d.getString("owner"),
+    })
+  }
+  return items
+}
+
+function ack(app, items) {
+  const collection = app.findCollectionByNameOrId("alerts_sent")
+  let saved = 0
+  for (const it of items) {
+    let d
+    try {
+      d = app.findRecordById("deadlines", String(it.deadline_id))
+    } catch (_) {
+      continue
+    }
+    try {
+      const rec = new Record(collection)
+      rec.set("deadline", d.id)
+      rec.set("due_date", d.getString("due_date"))
+      rec.set("threshold", Number(it.threshold))
+      rec.set("sent_at", new DateTime().string())
+      app.save(rec)
+      saved++
+    } catch (_) {
+      // Unique index: already recorded for this (deadline, due_date, threshold).
+    }
+  }
+  return saved
+}
+
+module.exports = { TYPES, visibleFilter, sync, remove, resyncAll, dueItems, ack }

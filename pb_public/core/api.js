@@ -1,0 +1,64 @@
+import PocketBase from "../vendor/pocketbase.mjs"
+
+export const pb = new PocketBase("/")
+pb.autoCancellation(false)
+
+const users = () => pb.collection("users")
+
+export const login = (email, password) => users().authWithPassword(email, password)
+export const logout = () => pb.authStore.clear()
+
+// Keeps the stored token when offline; drops it only when the server rejects it.
+export async function refreshAuth() {
+  if (!pb.authStore.isValid) return false
+  try {
+    await users().authRefresh()
+  } catch (err) {
+    if ([401, 403, 404].includes(err.status)) pb.authStore.clear()
+  }
+  return pb.authStore.isValid
+}
+
+/* ---------- Generic item CRUD (type → collection comes from the module config) ---------- */
+
+export const listItems = (collection, sort) => pb.collection(collection).getFullList(sort ? { sort } : {})
+export const getItem = (collection, id) => pb.collection(collection).getOne(id)
+export const createItem = (collection, data) => pb.collection(collection).create(data)
+export const updateItem = (collection, id, data) => pb.collection(collection).update(id, data)
+export const deleteItem = (collection, id) => pb.collection(collection).delete(id)
+
+/* ---------- Vouchers ---------- */
+
+export const listUsage = (id) =>
+  pb.collection("voucher_usage").getFullList({ filter: pb.filter("voucher = {:id}", { id }), sort: "-used_at,-created" })
+
+export const changeBalance = (id, body) => pb.send(`/api/vouchers/${id}/balance`, { method: "POST", body })
+
+/* ---------- Shared services ---------- */
+
+export const extract = (module, media_type, data) => pb.send("/api/extract", { method: "POST", body: { module, media_type, data } })
+
+export const getQuota = () => pb.send("/api/settings/bulk-mode", { method: "GET" })
+export const enableBulkMode = () => pb.send("/api/settings/bulk-mode", { method: "POST" })
+
+export const listAlertRules = () => pb.collection("alert_rules").getFullList({ sort: "kind" })
+export const updateAlertRule = (id, data) => pb.collection("alert_rules").update(id, data)
+
+export const exportData = () => pb.send("/api/export", { method: "GET" })
+export const importData = (data, dryRun) => pb.send("/api/import", { method: "POST", body: { dry_run: dryRun, data } })
+
+export async function fileUrl(record, field = "image", thumb) {
+  const name = record[field]
+  if (!name) return ""
+  const token = await pb.files.getToken()
+  return pb.files.getURL(record, name, thumb ? { token, thumb } : { token })
+}
+
+export function errorMessage(err) {
+  if (err?.status === 0) return "אין חיבור לשרת"
+  if (err?.status === 429) {
+    const msg = err?.response?.message || ""
+    return /[֐-׿]/.test(msg) ? msg : "יותר מדי ניסיונות, נסה שוב בעוד כמה שניות"
+  }
+  return err?.response?.message || err?.message || "שגיאה"
+}
