@@ -106,6 +106,35 @@ routerAdd("POST", "/api/internal/alerts/ack", (e) => {
   return e.noContent(204)
 })
 
+// Weekly offsite backup, driven by n8n: create a fresh backup, then download it by name.
+routerAdd("POST", "/api/internal/backup/create", (e) => {
+  const secret = $os.getenv("N8N_WEBHOOK_SECRET")
+  if (!secret || e.request.header.get("X-Webhook-Secret") !== secret) throw new UnauthorizedError("unauthorized")
+
+  const dir = $app.dataDir() + "/backups"
+  const stamp = new DateTime().string().replace(/\D/g, "").slice(0, 14)
+  const name = `weekly_${stamp}.zip`
+  $app.createBackup(new Context(), name)
+
+  // Keep the last 3 weekly files here; the daily auto-backups are rotated by PocketBase itself.
+  const weekly = $os.readDir(dir).map((f) => f.name()).filter((n) => /^weekly_\d{14}\.zip$/.test(n)).sort().reverse()
+  for (const old of weekly.slice(3)) {
+    $os.remove(`${dir}/${old}`)
+    try { $os.remove(`${dir}/${old}.attrs`) } catch (_) {}
+  }
+
+  return e.json(200, { name, size: $os.stat(`${dir}/${name}`).size() })
+})
+
+routerAdd("GET", "/api/internal/backup/{name}", (e) => {
+  const secret = $os.getenv("N8N_WEBHOOK_SECRET")
+  if (!secret || e.request.header.get("X-Webhook-Secret") !== secret) throw new UnauthorizedError("unauthorized")
+
+  const name = e.request.pathValue("name")
+  if (!/^[A-Za-z0-9@_.-]+\.zip$/.test(name) || name.includes("..")) throw new BadRequestError("bad name")
+  return e.fileFS($os.dirFS($app.dataDir() + "/backups"), name)
+})
+
 routerAdd("POST", "/api/vouchers/{id}/balance", (e) => {
   const id = e.request.pathValue("id")
   const body = e.requestInfo().body

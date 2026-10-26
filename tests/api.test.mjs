@@ -170,6 +170,27 @@ check("bad ack body rejected", (await internal("POST", "/api/internal/alerts/ack
 for (const id of Object.values(av)) await call("DELETE", `/api/collections/vouchers/records/${id}`, { token })
 check("alert_log cascades with vouchers", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.length === 0)
 
+// --- weekly backup routes
+check("backup create: no secret rejected", (await fetch(B + "/api/internal/backup/create", { method: "POST" })).status === 401)
+check("backup download: no secret rejected", (await fetch(B + "/api/internal/backup/weekly_20260101000000.zip")).status === 401)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const names = []
+for (let i = 0; i < 4; i++) {
+  const r = await internal("POST", "/api/internal/backup/create")
+  names.push(r.j?.name)
+  if (i === 0) check("backup create returns name and size", /^weekly_\d{14}\.zip$/.test(r.j?.name) && r.j.size > 1000, JSON.stringify(r))
+  await sleep(1100)
+}
+const dl = await fetch(B + `/api/internal/backup/${names[3]}`, { headers: hdr })
+const zip = Buffer.from(await dl.arrayBuffer())
+check("backup download is a zip", dl.status === 200 && zip.subarray(0, 2).toString() === "PK" && zip.length > 1000, `${dl.status} ${zip.length}`)
+check("backup rotation keeps the last 3 (oldest is gone)", (await fetch(B + `/api/internal/backup/${names[0]}`, { headers: hdr })).status === 404)
+check("backup rotation keeps newer ones", (await fetch(B + `/api/internal/backup/${names[1]}`, { headers: hdr })).status === 200)
+for (const bad of ["..%2Fdata.db", "evil.txt", "a%2Fb.zip"]) {
+  const s = (await fetch(B + `/api/internal/backup/${bad}`, { headers: hdr })).status
+  check(`backup download rejects ${bad}`, s === 400 || s === 404, `${s}`)
+}
+
 // --- headers + static
 const home = await fetch(B + "/")
 const csp = home.headers.get("content-security-policy") || ""

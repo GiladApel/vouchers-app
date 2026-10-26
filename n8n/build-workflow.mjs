@@ -144,5 +144,112 @@ const alerts = {
   settings: { executionOrder: "v1", timezone: "Asia/Jerusalem", saveDataErrorExecution: "all", executionTimeout: 120 },
 }
 
+const ERROR_WORKFLOW_ID = "2yRLeLChZZmvhyoS" // existing generic handler: emails the failed workflow's name, node and error
+alerts.settings.errorWorkflow = ERROR_WORKFLOW_ID
 writeFileSync(new URL("vouchers-alerts.json", dir), JSON.stringify(alerts, null, 2) + "\n")
+
+// Weekly offsite backup: PocketBase zips itself, n8n copies the zip to Google Drive.
+const DRIVE = { googleDriveOAuth2Api: { id: "WZLhXJrXSIfyZCbW", name: "Google Drive account" } }
+const FOLDER_NAME = "Vouchers backups"
+const BACKUP = "http://pocketbase:8090/api/internal/backup"
+
+const backup = {
+  name: "Vouchers — Weekly Drive backup",
+  nodes: [
+    {
+      id: "schedule", name: "Sunday 04:00", type: "n8n-nodes-base.scheduleTrigger", typeVersion: 1.2, position: [0, 0],
+      parameters: { rule: { interval: [{ field: "weeks", weeksInterval: 1, triggerAtDay: [0], triggerAtHour: 4 }] } },
+    },
+    {
+      id: "find", name: "Find folder", type: "n8n-nodes-base.googleDrive", typeVersion: 3, position: [220, 0],
+      alwaysOutputData: true,
+      parameters: {
+        resource: "fileFolder",
+        operation: "search",
+        searchMethod: "query",
+        queryString: `name = '${FOLDER_NAME}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+        returnAll: false,
+        limit: 1,
+        filter: {},
+        options: {},
+      },
+      credentials: DRIVE,
+    },
+    {
+      id: "has", name: "Folder exists?", type: "n8n-nodes-base.if", typeVersion: 2.2, position: [440, 0],
+      parameters: {
+        conditions: {
+          options: { caseSensitive: true, leftValue: "", typeValidation: "strict", version: 2 },
+          conditions: [{ id: "c1", leftValue: "={{ !!$json.id }}", rightValue: true, operator: { type: "boolean", operation: "true", singleValue: true } }],
+          combinator: "and",
+        },
+        options: {},
+      },
+    },
+    {
+      id: "create-folder", name: "Create folder", type: "n8n-nodes-base.googleDrive", typeVersion: 3, position: [660, 100],
+      parameters: {
+        resource: "folder",
+        operation: "create",
+        name: FOLDER_NAME,
+        folderId: { __rl: true, value: "root", mode: "list", cachedResultName: "/ (Root folder)" },
+        options: {},
+      },
+      credentials: DRIVE,
+    },
+    {
+      id: "folder-id", name: "Folder id", type: "n8n-nodes-base.code", typeVersion: 2, position: [880, 0],
+      parameters: { jsCode: "return [{ json: { folderId: $input.first().json.id } }]" },
+    },
+    {
+      id: "create", name: "Create backup", type: "n8n-nodes-base.httpRequest", typeVersion: 4.2, position: [1100, 0],
+      parameters: {
+        method: "POST",
+        url: BACKUP + "/create",
+        authentication: "genericCredentialType",
+        genericAuthType: "httpHeaderAuth",
+        options: { timeout: 300000 },
+      },
+      credentials: SECRET_CREDENTIAL,
+    },
+    {
+      id: "download", name: "Download backup", type: "n8n-nodes-base.httpRequest", typeVersion: 4.2, position: [1320, 0],
+      parameters: {
+        method: "GET",
+        url: "={{ '" + BACKUP + "/' + $json.name }}",
+        authentication: "genericCredentialType",
+        genericAuthType: "httpHeaderAuth",
+        options: { timeout: 300000, response: { response: { responseFormat: "file", outputPropertyName: "data" } } },
+      },
+      credentials: SECRET_CREDENTIAL,
+    },
+    {
+      id: "upload", name: "Upload to Drive", type: "n8n-nodes-base.googleDrive", typeVersion: 3, position: [1540, 0],
+      parameters: {
+        resource: "file",
+        operation: "upload",
+        inputDataFieldName: "data",
+        name: "={{ 'vouchers-' + $('Create backup').first().json.name }}",
+        folderId: { __rl: true, mode: "id", value: "={{ $('Folder id').first().json.folderId }}" },
+        options: {},
+      },
+      credentials: DRIVE,
+    },
+  ],
+  connections: {
+    "Sunday 04:00": { main: [[{ node: "Find folder", type: "main", index: 0 }]] },
+    "Find folder": { main: [[{ node: "Folder exists?", type: "main", index: 0 }]] },
+    "Folder exists?": { main: [[{ node: "Folder id", type: "main", index: 0 }], [{ node: "Create folder", type: "main", index: 0 }]] },
+    "Create folder": { main: [[{ node: "Folder id", type: "main", index: 0 }]] },
+    "Folder id": { main: [[{ node: "Create backup", type: "main", index: 0 }]] },
+    "Create backup": { main: [[{ node: "Download backup", type: "main", index: 0 }]] },
+    "Download backup": { main: [[{ node: "Upload to Drive", type: "main", index: 0 }]] },
+  },
+  settings: {
+    executionOrder: "v1", timezone: "Asia/Jerusalem", saveDataErrorExecution: "all", saveDataSuccessExecution: "none",
+    executionTimeout: 900, errorWorkflow: ERROR_WORKFLOW_ID,
+  },
+}
+
+writeFileSync(new URL("vouchers-backup.json", dir), JSON.stringify(backup, null, 2) + "\n")
 console.log("written")

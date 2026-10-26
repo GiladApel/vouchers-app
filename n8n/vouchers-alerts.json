@@ -173,6 +173,7 @@
     "executionOrder": "v1",
     "timezone": "Asia/Jerusalem",
     "saveDataErrorExecution": "all",
-    "executionTimeout": 120
+    "executionTimeout": 120,
+    "errorWorkflow": "2yRLeLChZZmvhyoS"
   }
 }
