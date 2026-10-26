@@ -139,6 +139,7 @@ function List() {
     <div class="brand">
       <div class="brand-name"><span class="brand-logo"><${Icon} name="ticket" size=${20} /></span>השוברים שלי</div>
       <div>
+        <a class="button primary add-circle" href="#/add?type=voucher" aria-label="שובר חדש"><${Icon} name="plus" size=${20} /></a>
         <a class="ghost icon-btn button" href="#/settings" aria-label="הגדרות"><${Icon} name="sliders" size=${20} /></a>
         <button class="ghost icon-btn" aria-label="יציאה" onClick=${() => confirm("להתנתק?") && api.logout()}><${Icon} name="logout" size=${20} /></button>
       </div>
@@ -183,7 +184,7 @@ function List() {
       ${shown.map((v) => html`<li key=${v.id}><${VoucherCard} v=${v} /></li>`)}
     </ul>
 
-    <a class="fab" href="#/add?type=voucher"><${Icon} name="plus" size=${22} />שובר חדש</a>
+    <div class="add-row"><a class="button primary add-btn" href="#/add?type=voucher"><${Icon} name="plus" size=${22} />שובר חדש</a></div>
 
   </main>`
 }

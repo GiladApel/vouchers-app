@@ -115,7 +115,10 @@ function List() {
   return html`<main key="list">
     <div class="brand">
       <div class="brand-name"><span class="brand-logo"><${Icon} name="folder" size=${20} /></span>מסמכים</div>
-      <a class="ghost icon-btn button" href="#/settings" aria-label="הגדרות"><${Icon} name="sliders" size=${20} /></a>
+      <div>
+        <a class="button primary add-circle" href="#/add?type=document" aria-label="מסמך חדש"><${Icon} name="plus" size=${20} /></a>
+        <a class="ghost icon-btn button" href="#/settings" aria-label="הגדרות"><${Icon} name="sliders" size=${20} /></a>
+      </div>
     </div>
 
     <section class="summary">
@@ -154,7 +157,7 @@ function List() {
       ${shown.map((d) => html`<li key=${d.id}><${DocCard} d=${d} /></li>`)}
     </ul>
 
-    <a class="fab" href="#/add?type=document"><${Icon} name="plus" size=${22} />מסמך חדש</a>
+    <div class="add-row"><a class="button primary add-btn" href="#/add?type=document"><${Icon} name="plus" size=${22} />מסמך חדש</a></div>
   </main>`
 }
 

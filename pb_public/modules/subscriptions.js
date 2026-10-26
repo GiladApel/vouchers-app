@@ -169,7 +169,10 @@ function List() {
   return html`<main key="list">
     <div class="brand">
       <div class="brand-name"><span class="brand-logo"><${Icon} name="repeat" size=${20} /></span>מנויים</div>
-      <a class="ghost icon-btn button" href="#/settings" aria-label="הגדרות"><${Icon} name="sliders" size=${20} /></a>
+      <div>
+        <a class="button primary add-circle" href="#/add?type=subscription" aria-label="מנוי חדש"><${Icon} name="plus" size=${20} /></a>
+        <a class="ghost icon-btn button" href="#/settings" aria-label="הגדרות"><${Icon} name="sliders" size=${20} /></a>
+      </div>
     </div>
 
     <section class="summary">
@@ -220,7 +223,7 @@ function List() {
       ${shown.map((s) => html`<li key=${s.id}><${SubCard} s=${s} flagged=${flagged.has(s.id)} /></li>`)}
     </ul>
 
-    <a class="fab" href="#/add?type=subscription"><${Icon} name="plus" size=${22} />מנוי חדש</a>
+    <div class="add-row"><a class="button primary add-btn" href="#/add?type=subscription"><${Icon} name="plus" size=${22} />מנוי חדש</a></div>
   </main>`
 }
 
