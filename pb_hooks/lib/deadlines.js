@@ -12,6 +12,18 @@ const TYPES = {
       currency: r.getString("currency"),
     }],
   },
+  subscription: {
+    collection: "subscriptions",
+    // Only long cycles alert (monthly reminders are noise); the home screen reads the list for monthly ones.
+    specs: (r) => [{
+      kind: "subscription_billing",
+      date: ["quarterly", "semiannual", "yearly"].includes(r.getString("cycle")) ? r.getString("next_billing").slice(0, 10) : "",
+      open: r.getString("status") === "active",
+      title: r.getString("service"),
+      amount: r.getFloat("amount"),
+      currency: r.getString("currency"),
+    }],
+  },
   warranty: {
     collection: "warranties",
     specs: (r) => [

@@ -36,7 +36,8 @@ export const changeBalance = (id, body) => pb.send(`/api/vouchers/${id}/balance`
 
 /* ---------- Shared services ---------- */
 
-export const extract = (module, media_type, data) => pb.send("/api/extract", { method: "POST", body: { module, media_type, data } })
+// payload: { media_type, data } for a file or { text } for pasted text.
+export const extract = (module, payload) => pb.send("/api/extract", { method: "POST", body: { module, ...payload } })
 
 export const getQuota = () => pb.send("/api/settings/bulk-mode", { method: "GET" })
 export const enableBulkMode = () => pb.send("/api/settings/bulk-mode", { method: "POST" })

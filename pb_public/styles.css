@@ -355,3 +355,7 @@ label.check input { width: auto; margin: 0; }
 .type-pick { margin: 0 0 12px; }
 /* The sheet lives inside <main>'s stacking context, so it can't rise above the nav; hide the nav while a sheet is open. */
 body:has(.overlay) .bottom-nav { display: none; }
+
+.paste-text { width: 100%; min-height: 200px; }
+.flag-card { display: grid; gap: 8px; }
+.flag-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

@@ -1,6 +1,6 @@
 // Extraction proxy (to n8n) with module routing and a per-user daily quota.
 
-const AI_MODULES = ["voucher", "warranty"] // grows with each phase; "document" is never sent to AI
+const AI_MODULES = ["voucher", "subscription"] // grows with each phase; "document" is never sent to AI
 const MEDIA = ["image/jpeg", "image/png", "image/webp", "application/pdf"]
 
 function today() {
@@ -42,10 +42,17 @@ function handle(e) {
   const module = body.module || "voucher"
   if (module === "document") throw new BadRequestError("מסמכים לא נשלחים ל-AI")
   if (module !== "auto" && !AI_MODULES.includes(module)) throw new BadRequestError("סוג פריט לא נתמך")
-  if (!MEDIA.includes(body.media_type) || typeof body.data !== "string" || !body.data) {
-    throw new BadRequestError("סוג קובץ לא נתמך")
+  // Either a file (base64) or pasted text (billing emails).
+  const text = typeof body.text === "string" ? body.text.trim() : ""
+  if (text) {
+    if (text.length > 50000) throw new BadRequestError("הטקסט ארוך מדי")
+  } else {
+    if (!MEDIA.includes(body.media_type) || typeof body.data !== "string" || !body.data) {
+      throw new BadRequestError("סוג קובץ לא נתמך")
+    }
+    if (body.data.length > 11 * 1024 * 1024) throw new BadRequestError("הקובץ גדול מדי")
   }
-  if (body.data.length > 11 * 1024 * 1024) throw new BadRequestError("הקובץ גדול מדי")
+  const payload = text ? { text } : { media_type: body.media_type, data: body.data }
 
   const q = quotaFor(e.app, e.auth.id)
   if (q.used >= q.cap) {
@@ -60,7 +67,7 @@ function handle(e) {
         url: $os.getenv("N8N_EXTRACT_URL"),
         method: "POST",
         headers: { "content-type": "application/json", "x-webhook-secret": $os.getenv("N8N_WEBHOOK_SECRET") },
-        body: JSON.stringify({ module: mod, media_type: body.media_type, data: body.data }),
+        body: JSON.stringify({ module: mod, ...payload }),
         timeout: 120,
       })
     } catch (err) {

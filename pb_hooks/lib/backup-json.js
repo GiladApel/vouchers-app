@@ -38,6 +38,26 @@ function validateWarranty(w) {
   return errs
 }
 
+const CYCLES = ["weekly", "monthly", "quarterly", "semiannual", "yearly"]
+
+function validateSubscription(x) {
+  const errs = []
+  if (!x || !ID.test(x.id)) errs.push("bad id")
+  if (!str(x.service, 200) || !x.service.trim()) errs.push("service")
+  if (!isNum(x.amount) || x.amount < 0) errs.push("amount")
+  if (x.currency && !["ILS", "USD", "EUR"].includes(x.currency)) errs.push("currency")
+  if (!CYCLES.includes(x.cycle)) errs.push("cycle")
+  if (!["active", "paused", "cancelled"].includes(x.status)) errs.push("status")
+  if (x.category && !["streaming", "software", "telecom", "insurance", "fitness", "news", "cloud", "other"].includes(x.category)) errs.push("category")
+  if (x.source && !["screenshot", "email", "statement", "manual"].includes(x.source)) errs.push("source")
+  for (const k of ["next_billing", "last_seen"]) if (!optDate(x[k])) errs.push(k)
+  for (const [k, max] of [["payment_hint", 100], ["notes", 5000]]) {
+    if (x[k] !== undefined && x[k] !== null && !str(x[k], max)) errs.push(k)
+  }
+  if (x.visibility !== undefined && !["shared", "private"].includes(x.visibility)) errs.push("visibility")
+  return errs
+}
+
 function validateUsage(u) {
   const errs = []
   if (!u || !ID.test(u.id)) errs.push("bad id")
@@ -72,11 +92,12 @@ function importData(e) {
   const vouchers = Array.isArray(data.vouchers) ? data.vouchers : []
   const usage = Array.isArray(data.voucher_usage) ? data.voucher_usage : []
   const warranties = Array.isArray(data.warranties) ? data.warranties : []
+  const subs = Array.isArray(data.subscriptions) ? data.subscriptions : []
   const rules = Array.isArray(data.alert_rules) ? data.alert_rules : []
 
   const errors = []
-  const plan = { vouchers: [], voucher_usage: [], warranties: [], alert_rules: [] }
-  const skipped = { vouchers: 0, voucher_usage: 0, warranties: 0 }
+  const plan = { vouchers: [], voucher_usage: [], warranties: [], subscriptions: [], alert_rules: [] }
+  const skipped = { vouchers: 0, voucher_usage: 0, warranties: 0, subscriptions: 0 }
   const voucherIds = {}
 
   vouchers.forEach((v, i) => {
@@ -99,6 +120,12 @@ function importData(e) {
     if (exists(e.app, "warranties", w.id)) return skipped.warranties++
     plan.warranties.push(w)
   })
+  subs.forEach((x, i) => {
+    const errs = validateSubscription(x)
+    if (errs.length) return errors.push(`subscriptions[${i}]: ${errs.join(", ")}`)
+    if (exists(e.app, "subscriptions", x.id)) return skipped.subscriptions++
+    plan.subscriptions.push(x)
+  })
   rules.forEach((r, i) => {
     const ok = r && typeof r.kind === "string" && Array.isArray(r.thresholds) &&
       r.thresholds.every((t) => Number.isInteger(t) && t >= 0 && t <= 365) && typeof r.enabled === "boolean"
@@ -108,7 +135,7 @@ function importData(e) {
 
   const summary = {
     dry_run: dryRun,
-    created: { vouchers: plan.vouchers.length, voucher_usage: plan.voucher_usage.length, warranties: plan.warranties.length },
+    created: { vouchers: plan.vouchers.length, voucher_usage: plan.voucher_usage.length, warranties: plan.warranties.length, subscriptions: plan.subscriptions.length },
     skipped_existing: skipped,
     alert_rules_updated: plan.alert_rules.length,
     errors,
@@ -147,6 +174,17 @@ function importData(e) {
       }
       r.set("visibility", w.visibility || "shared")
       r.set("owner", userExists(tx, w.owner) ? w.owner : e.auth.id)
+      tx.save(r)
+    }
+    const sc = tx.findCollectionByNameOrId("subscriptions")
+    for (const x of plan.subscriptions) {
+      const r = new Record(sc)
+      r.set("id", x.id)
+      for (const k of ["service", "amount", "currency", "cycle", "next_billing", "status", "category", "payment_hint", "last_seen", "source", "notes"]) {
+        if (x[k] !== undefined && x[k] !== null) r.set(k, x[k])
+      }
+      r.set("visibility", x.visibility || "shared")
+      r.set("owner", userExists(tx, x.owner) ? x.owner : e.auth.id)
       tx.save(r)
     }
     for (const rule of plan.alert_rules) {

@@ -75,6 +75,61 @@ onRecordAfterDeleteSuccess((e) => {
   return e.next()
 }, "warranties")
 
+// ---------- Subscriptions ----------
+
+onRecordCreateRequest((e) => {
+  // Owner always comes from the session; a superuser (admin UI, tests) may set it explicitly.
+  if (e.auth && e.auth.collection().name === "users") e.record.set("owner", e.auth.id)
+  if (!["shared", "private"].includes(e.record.getString("visibility"))) e.record.set("visibility", "shared")
+  return e.next()
+}, "subscriptions")
+
+onRecordAfterCreateSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).sync(e.app, "subscription", e.record) } catch (err) {
+    e.app.logger().error("deadlines sync failed", "type", "subscription", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "subscriptions")
+
+onRecordAfterUpdateSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).sync(e.app, "subscription", e.record) } catch (err) {
+    e.app.logger().error("deadlines sync failed", "type", "subscription", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "subscriptions")
+
+onRecordAfterDeleteSuccess((e) => {
+  try { require(`${__hooks}/lib/deadlines.js`).remove(e.app, "subscription", e.record.id) } catch (err) {
+    e.app.logger().error("deadlines remove failed", "type", "subscription", "id", e.record.id, "error", String(err))
+  }
+  return e.next()
+}, "subscriptions")
+
+onRecordCreate((e) => {
+  e.record.set("service_key", require(`${__hooks}/lib/subs.js`).normalizeKey(e.record.getString("service")))
+  return e.next()
+}, "subscriptions")
+
+onRecordUpdate((e) => {
+  e.record.set("service_key", require(`${__hooks}/lib/subs.js`).normalizeKey(e.record.getString("service")))
+  return e.next()
+}, "subscriptions")
+
+// Moves active subscriptions whose billing date passed to the next one; also callable by tests via the internal route.
+cronAdd("subscriptions_roll", "30 2 * * *", () => {
+  const today = new DateTime().string().slice(0, 10)
+  const n = require(`${__hooks}/lib/subs.js`).rollForward($app, today)
+  if (n) $app.logger().info("subscriptions rolled forward", "count", n)
+})
+
+routerAdd("POST", "/api/internal/subscriptions/roll", (e) => {
+  const secret = $os.getenv("N8N_WEBHOOK_SECRET")
+  if (!secret || e.request.header.get("X-Webhook-Secret") !== secret) throw new UnauthorizedError("unauthorized")
+  const q = e.requestInfo().query
+  const today = /^\d{4}-\d{2}-\d{2}$/.test(q.today || "") ? q.today : new DateTime().string().slice(0, 10)
+  return e.json(200, { rolled: require(`${__hooks}/lib/subs.js`).rollForward(e.app, today) })
+})
+
 // ---------- Extraction ----------
 
 routerAdd("POST", "/api/extract", (e) => require(`${__hooks}/lib/extract.js`).handle(e), $apis.requireAuth("users"))
@@ -145,6 +200,7 @@ routerAdd("GET", "/api/internal/stats", (e) => {
     voucher_usage: count("voucher_usage"),
     voucher_owner_visibility: owners,
     warranties: count("warranties"),
+    subscriptions: count("subscriptions"),
     deadlines: count("deadlines"),
     deadlines_open: count("deadlines", $dbx.hashExp({ status: "open" })),
     alert_log: count("alert_log"),
@@ -169,6 +225,7 @@ routerAdd("GET", "/api/export", (e) => {
     vouchers,
     voucher_usage: usage,
     warranties: e.app.findRecordsByFilter("warranties", filter, "created", 100000, 0, { viewer: e.auth.id }),
+    subscriptions: e.app.findRecordsByFilter("subscriptions", filter, "created", 100000, 0, { viewer: e.auth.id }),
     alert_rules: e.app.findAllRecords("alert_rules"),
   })
 }, $apis.requireAuth("users"))

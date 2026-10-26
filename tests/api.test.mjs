@@ -376,18 +376,88 @@ await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: rlSetti
 for (const id of [w1.j.id, ...Object.values(wa)]) await call("DELETE", `${WCOL}/${id}`, { token })
 check("deleting warranties leaves no deadlines behind", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.every((i) => i.item_type !== "warranty"))
 
+// ===================== Phase 2: subscriptions =====================
+const SCOL = "/api/collections/subscriptions/records"
+const mks = async (service, extra = {}) =>
+  (await call("POST", SCOL, { token, body: { service, amount: 50, currency: "ILS", cycle: "monthly", status: "active", ...extra } })).j
+check("anon list subscriptions blocked", (await call("GET", SCOL)).j?.items?.length === 0 || (await call("GET", SCOL)).s === 403)
+check("anon create subscription blocked", (await call("POST", SCOL, { body: { service: "x", amount: 1, cycle: "monthly", status: "active" } })).s >= 400)
+check("subscription: amount, cycle and status required", (await call("POST", SCOL, { token, body: { service: "x" } })).s === 400)
+const s1 = await mks("Netflix.com Ltd", { owner: userB, next_billing: plus(40) })
+check("subscription: owner forced to the session user, visibility shared", s1.owner === userA && s1.visibility === "shared", JSON.stringify(s1))
+check("subscription: service_key normalised by the hook", s1.service_key === "netflix", JSON.stringify(s1))
+check("subscription: Hebrew alias maps to the same key", (await mks("נטפליקס")).service_key === "netflix")
+await call("PATCH", `${SCOL}/${s1.id}`, { token, body: { service: "Spotify AB" } })
+check("subscription: key follows the service name", (await call("GET", `${SCOL}/${s1.id}`, { token })).j.service_key === "spotifyab")
+check("subscription: owner can't be changed", (await call("PATCH", `${SCOL}/${s1.id}`, { token, body: { owner: userB } })).s >= 400)
+check("subscription: user B sees it", (await call("GET", `${SCOL}/${s1.id}`, { token: tokenB })).s === 200)
+check("subscription: monthly cycle has no alert deadline", (await deadlinesOf(s1.id)).length === 0)
+
+const y1 = await mks("Yearly6", { cycle: "yearly", amount: 400, next_billing: plus(6) })
+const y2 = await mks("Yearly20", { cycle: "yearly", next_billing: plus(20) })
+const y3 = await mks("YearlyPaused", { cycle: "yearly", next_billing: plus(3), status: "paused" })
+let sd = await deadlinesOf(y1.id)
+check("subscription: yearly active gets a subscription_billing deadline", sd.length === 1 && sd[0].kind === "subscription_billing" && sd[0].status === "open" && sd[0].amount === 400 && sd[0].title === "Yearly6" && sd[0].due_date.slice(0, 10) === plus(6).slice(0, 10), JSON.stringify(sd))
+check("subscription: paused yearly deadline is done", (await deadlinesOf(y3.id))[0]?.status === "done")
+let sdue = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.filter((i) => i.item_type === "subscription")
+check("subscription alerts: 7 days before, only the near yearly one", sdue.length === 1 && sdue[0].title === "Yearly6" && sdue[0].threshold === 7, JSON.stringify(sdue))
+await call("PATCH", `${SCOL}/${y1.id}`, { token, body: { status: "cancelled" } })
+check("subscription: cancelled stops alerting", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.every((i) => i.item_type !== "subscription"))
+await call("PATCH", `${SCOL}/${y1.id}`, { token, body: { status: "active", cycle: "monthly" } })
+check("subscription: switching to monthly removes the deadline", (await deadlinesOf(y1.id)).length === 0)
+
+// Daily roll-forward
+const r1 = await mks("Rolls", { next_billing: plus(-40) })
+const r2 = await mks("RollsYearly", { cycle: "yearly", next_billing: plus(-10) })
+const r3 = await mks("RollsPaused", { status: "paused", next_billing: plus(-40) })
+const r4 = await mks("RollsFuture", { next_billing: plus(5) })
+const rolled = await internal("POST", `/api/internal/subscriptions/roll?today=${today}`)
+const rr = async (x) => (await call("GET", `${SCOL}/${x.id}`, { token })).j.next_billing.slice(0, 10)
+const r1d = await rr(r1)
+check("roll: monthly subscription moves to the next future billing date", rolled.s === 200 && rolled.j.rolled >= 2 && r1d >= today && r1d <= plus(31).slice(0, 10), JSON.stringify([rolled.j, r1d]))
+const nextYear = String(Number(plus(-10).slice(0, 4)) + 1) + plus(-10).slice(4, 10)
+check("roll: yearly moves one year", (await rr(r2)) === nextYear, `${await rr(r2)} vs ${nextYear}`)
+check("roll: paused and future ones are untouched", (await rr(r3)) === plus(-40).slice(0, 10) && (await rr(r4)) === plus(5).slice(0, 10))
+check("roll: needs the secret", (await fetch(B + "/api/internal/subscriptions/roll", { method: "POST" })).status === 401)
+
+// Export / import round trip
+const rlSettings2 = (await call("GET", "/api/settings", { token: admin })).j
+await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: { ...rlSettings2.rateLimits, rules: rlSettings2.rateLimits.rules.map((r) => (/import|export/.test(r.label) ? { ...r, maxRequests: 1000 } : r)) } } })
+const sexp = await call("GET", "/api/export", { token })
+check("export includes subscriptions", sexp.s === 200 && sexp.j.subscriptions.some((x) => x.id === y2.id))
+const y2Saved = (await call("GET", `${SCOL}/${y2.id}`, { token })).j
+await call("DELETE", `${SCOL}/${y2.id}`, { token })
+check("deleting a subscription removes its deadline", (await deadlinesOf(y2.id)).length === 0)
+let simp = await call("POST", "/api/import", { token, body: { dry_run: false, data: sexp.j } })
+const sback = (await call("GET", `${SCOL}/${y2.id}`, { token })).j
+check("import restores the subscription with its key and deadline", simp.s === 200 && simp.j.created.subscriptions === 1 && sback.service === "Yearly20" && sback.service_key === "yearly20" && sback.owner === userA && (await deadlinesOf(y2.id)).length === 1, JSON.stringify([simp.j, sback]))
+simp = await call("POST", "/api/import", { token, body: { dry_run: false, data: { ...sexp.j, subscriptions: [{ ...y2Saved, id: "zzzzzzzzzzzzzzx", cycle: "daily" }] } } })
+check("invalid subscription import rejected", simp.s === 400 && simp.j.errors.length === 1)
+const sst = (await internal("GET", "/api/internal/stats")).j
+const srs = await internal("POST", "/api/internal/deadlines/resync")
+const sst2 = (await internal("GET", "/api/internal/stats")).j
+check("resync with subscriptions is a no-op", srs.j.orphans === 0 && sst.deadlines === sst2.deadlines && sst.subscriptions === sst2.subscriptions && sst.subscriptions >= 8, JSON.stringify([srs.j, sst, sst2]))
+await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: rlSettings2.rateLimits } })
+for (const x of (await call("GET", `${SCOL}?perPage=200`, { token })).j.items) await call("DELETE", `${SCOL}/${x.id}`, { token })
+check("deleting subscriptions leaves no deadlines behind", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.every((i) => i.item_type !== "subscription"))
+
 // --- extraction routing + quota (raise the IP rate limit first so only the quota can say 429)
 const settingsAdm = (await call("GET", "/api/settings", { token: admin })).j
 const raised = settingsAdm.rateLimits.rules.map((r) => (r.label.includes("extract") ? { ...r, maxRequests: 1000 } : r))
 await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: { ...settingsAdm.rateLimits, rules: raised } } })
 check("extract: documents are never sent to AI", (await call("POST", "/api/extract", { token, body: { module: "document", media_type: "image/jpeg", data: "AAAA" } })).s === 400)
-check("extract: unknown module rejected", (await call("POST", "/api/extract", { token, body: { module: "subscription", media_type: "image/jpeg", data: "AAAA" } })).s === 400)
+check("extract: unknown module rejected", (await call("POST", "/api/extract", { token, body: { module: "gizmo", media_type: "image/jpeg", data: "AAAA" } })).s === 400)
 const ex = await call("POST", "/api/extract", { token, body: { module: "auto", media_type: "image/png", data: "AAAA" } })
 check("extract: auto classifies a voucher, new shape plus legacy key", ex.s === 200 && ex.j.module === "voucher" && ex.j.items?.[0]?.media === "image/png" && Array.isArray(ex.j.vouchers), JSON.stringify(ex.j))
-const exW = await call("POST", "/api/extract", { token, body: { module: "warranty", media_type: "image/png", data: "AAAA" } })
-check("extract: warranty module returns items, no legacy vouchers", exW.s === 200 && exW.j.module === "warranty" && exW.j.items?.[0]?.product === "Test" && exW.j.vouchers.length === 0, JSON.stringify(exW.j))
-const exAW = await call("POST", "/api/extract", { token, body: { module: "auto", media_type: "image/png", data: "WARRAAAA" } })
-check("extract: auto classifies a receipt as warranty", exAW.s === 200 && exAW.j.module === "warranty" && exAW.j.module_confidence === "high" && exAW.j.alternatives.join() === "voucher" && exAW.j.items?.[0]?.product === "Test", JSON.stringify(exAW.j))
+check("extract: warranty is not an AI module any more", (await call("POST", "/api/extract", { token, body: { module: "warranty", media_type: "image/png", data: "AAAA" } })).s === 400)
+const exS = await call("POST", "/api/extract", { token, body: { module: "subscription", media_type: "image/png", data: "AAAA" } })
+check("extract: subscription module returns items, no legacy vouchers", exS.s === 200 && exS.j.module === "subscription" && exS.j.items?.[0]?.service === "Netflix" && exS.j.vouchers.length === 0, JSON.stringify(exS.j))
+const exAS = await call("POST", "/api/extract", { token, body: { module: "auto", media_type: "image/png", data: "SUBSAAAA" } })
+check("extract: auto classifies a billing file as subscription", exAS.s === 200 && exAS.j.module === "subscription" && exAS.j.module_confidence === "high" && exAS.j.alternatives.join() === "voucher", JSON.stringify(exAS.j))
+const exT = await call("POST", "/api/extract", { token, body: { module: "subscription", text: "SUBS-STATEMENT netflix spotify" } })
+check("extract: pasted text works and a statement gives several items", exT.s === 200 && exT.j.items.length === 3 && exT.j.items[0].media === "text", JSON.stringify(exT.j))
+check("extract: text over 50k rejected", (await call("POST", "/api/extract", { token, body: { module: "subscription", text: "x".repeat(50001) } })).s === 400)
+check("extract: empty text and no file rejected", (await call("POST", "/api/extract", { token, body: { module: "subscription", text: "   " } })).s === 400)
 let quota = (await call("GET", "/api/settings/bulk-mode", { token })).j
 check("quota reports used/cap", quota.cap > 0 && quota.used >= 1 && quota.until === "", JSON.stringify(quota))
 const extractOnce = () => call("POST", "/api/extract", { token, body: { media_type: "image/png", data: "AAAA" } })

@@ -30,6 +30,9 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
   const [index, setIndex] = useState(0)
   const [form, setForm] = useState(module.empty)
   const [saving, setSaving] = useState(false)
+  const [pastedText, setPastedText] = useState("")
+  const [textDraft, setTextDraft] = useState("")
+  const [existing, setExisting] = useState([])
   const fileRef = useRef()
   const cameraRef = useRef()
   const applyDecoded = module.applyDecoded || ((f) => f)
@@ -46,17 +49,42 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
 
   useEffect(() => () => preview && URL.revokeObjectURL(preview), [preview])
 
+  // Modules that can match a new item to an existing one (subscriptions) need the current list.
+  useEffect(() => {
+    if (module.matchOf) api.listItems(module.collection).then(setExisting).catch(() => {})
+  }, [module.type])
+
   // Runs the AI call for `target` ("auto" or a module type) and fills the review form from the first item.
-  async function extractWith(p, target) {
-    const res = await api.extract(target, p.file.type, await toBase64(p.file))
+  async function extractWith(p, target, text) {
+    const res = await api.extract(target, text ? { text } : { media_type: p.file.type, data: await toBase64(p.file) })
     const m = target === "auto" ? modules.find((x) => x.type === res.module) || modules[0] : modules.find((x) => x.extraction?.module === target) || module
     const items = res.items || res.vouchers || []
     setCurrent(m)
     setResult({ ...res, items })
     const decode = m.applyDecoded || ((f) => f)
-    setForm(items.length ? decode(m.toForm(items[0]), p.decoded, items.length === 1) : decode({ ...m.empty }, p.decoded, true))
+    setForm(items.length ? decode(m.toForm(items[0]), p?.decoded || [], items.length === 1) : decode({ ...m.empty }, p?.decoded || [], true))
     setIndex(0)
     setStep("review")
+  }
+
+  const pickedModule = () => (auto ? (choice === "auto" ? null : modules.find((x) => x.type === choice)) : module)
+  const textOk = auto ? choice === "auto" ? modules.some((m) => m.textInput) : pickedModule()?.textInput : module.textInput
+
+  async function handleText() {
+    const text = textDraft.trim()
+    if (!text) return
+    setError("")
+    setStep("extracting")
+    setPrepared(null)
+    setPreview("")
+    setPastedText(text)
+    try {
+      const picked = pickedModule()
+      await extractWith(null, picked ? picked.extraction.module : "auto", text)
+    } catch (err) {
+      setError(api.errorMessage(err))
+      setStep("text")
+    }
   }
 
   async function handleFile(input) {
@@ -68,7 +96,8 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
       p = await prepare(input)
       setPrepared(p)
       setPreview(isPdf(p.file) ? "" : URL.createObjectURL(p.file))
-      const picked = auto ? (choice === "auto" ? null : modules.find((x) => x.type === choice)) : module
+      setPastedText("")
+      const picked = pickedModule()
       if (picked && !picked.extraction) {
         setCurrent(picked)
         setResult({ readable: true, issue: null, items: [] })
@@ -89,7 +118,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
     const m = modules.find((x) => x.type === type)
     if (!m || m === module) return
     setError("")
-    if (!prepared || !m.extraction || !result?.module) {
+    if ((!prepared && !pastedText) || !m.extraction || !result?.module) {
       setCurrent(m)
       setResult({ readable: true, issue: null, items: [] })
       setForm({ ...m.empty })
@@ -97,7 +126,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
     }
     setStep("extracting")
     try {
-      await extractWith(prepared, m.extraction.module)
+      await extractWith(prepared, m.extraction.module, pastedText)
     } catch (err) {
       setError(api.errorMessage(err))
       setStep("review")
@@ -125,12 +154,21 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
 
   async function save(ev) {
     ev.preventDefault()
-    const data = module.fromForm(form)
+    const source = pastedText ? "email" : prepared ? (isPdf(prepared.file) || total > 1 ? "statement" : "screenshot") : "manual"
+    const data = module.fromForm(form, { source })
     const titleKey = module.fields[0].key
     if (!data[titleKey]) return setError(`חסר ${module.fields[0].label}`)
+    const problem = module.validate?.(data)
+    if (problem) return setError(problem)
     setSaving(true)
     setError("")
     try {
+      const match = module.matchOf?.(form, existing)
+      if (match) {
+        await api.updateItem(module.collection, match.id, module.updateFromMatch(match, data))
+        toast(module.matchedToast || "הפריט הקיים עודכן")
+        return next(match.id)
+      }
       const body = { ...data }
       if (module.extraction) body.extraction = ai || null
       if (prepared) body[module.fileField || "image"] = prepared.file
@@ -157,6 +195,16 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
     }
   }
 
+  if (step === "text") {
+    return html`<main key="text">
+      <header class="top"><button class="ghost" onClick=${() => setStep("pick")}><${Icon} name="back" size=${18} />חזרה</button><h2>הדבקת טקסט</h2><span style="width:64px"></span></header>
+      <p class="muted small">הדבק מייל חיוב, הודעת חידוש או שורות מפירוט כרטיס אשראי.</p>
+      <textarea class="paste-text" rows="10" autofocus value=${textDraft} onInput=${(e) => setTextDraft(e.target.value)}></textarea>
+      ${error && html`<p class="error">${error}</p>`}
+      <div class="actions"><button class="primary" disabled=${!textDraft.trim()} onClick=${handleText}><${Icon} name="check" size=${18} />קריאה</button></div>
+    </main>`
+  }
+
   if (step === "pick" || step === "extracting") {
     return html`<main key="add">
       <header class="top"><a class="ghost" href=${"#" + listPath}><${Icon} name="back" size=${18} />חזרה</a><h2>${auto && !current ? "הוספה חדשה" : module.addTitle || "שובר חדש"}</h2><span style="width:64px"></span></header>
@@ -171,6 +219,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
               <button onClick=${() => fileRef.current.click()}><${Icon} name="image" size=${26} />תמונה או PDF</button>
               <button onClick=${paste}><${Icon} name="clipboard" size=${26} />הדבקה</button>
             </div>
+            ${textOk && html`<button onClick=${() => setStep("text")}><${Icon} name="pencil" size=${16} />הדבקת טקסט (מייל, פירוט אשראי)</button>`}
             <button class="ghost" onClick=${manualEntry}><${Icon} name="pencil" size=${16} />הזנה ידנית</button>
             ${!auto && modules.length > 1 && html`<a class="ghost center" href="#/add">לא בטוח מה זה? זיהוי אוטומטי</a>`}
           </div>`}
@@ -182,6 +231,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
 
   const decoded = prepared?.decoded || []
   const Notices = module.ReviewNotices
+  const match = module.matchOf?.(form, existing)
 
   return html`<main key="review">
     <header class="top">
@@ -201,6 +251,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
     ${module.extraction && result && !result.readable && html`<p class="notice warn">${{ ...ISSUE_TEXT, ...module.issueText }[result.issue] || "לא הצלחתי לקרוא את הקובץ. מלא ידנית."}</p>`}
     ${result?.readable && result.issue === "partial" && html`<p class="notice warn">חלק מהקובץ לא קריא. בדוק את השדות המסומנים.</p>`}
     ${ai?.confidence === "low" && html`<p class="notice warn">ביטחון נמוך בקריאה. בדוק הכל לפני שמירה.</p>`}
+    ${match && html`<p class="notice">${module.matchNotice(match)}</p>`}
     ${Notices && html`<${Notices} ai=${ai} decoded=${decoded} form=${form} setForm=${setForm} />`}
 
     <form onSubmit=${save}>

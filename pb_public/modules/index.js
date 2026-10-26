@@ -1,10 +1,10 @@
 import { vouchers } from "./vouchers.js"
-import { warranties } from "./warranties.js"
+import { subscriptions } from "./subscriptions.js"
 
-// Order = bottom-nav order. Each later phase adds one module here.
+// Order = bottom-nav order. Each later phase adds one module here. (modules/warranties.js is built but not registered: Gilad dropped the tab.)
 export const MODULES = [
   { ...vouchers, alertKinds: ["voucher_expiry"] },
-  { ...warranties, alertKinds: ["warranty_end", "return_window"] },
+  { ...subscriptions, alertKinds: ["subscription_billing"] },
 ]
 
 export const byRoute = (route) => MODULES.find((m) => m.route === route)
