@@ -240,7 +240,7 @@ function Detail({ id }) {
   useEffect(() => { loadUsage() }, [id])
   useEffect(() => { if (v) api.fileUrl(v).then(setImg).catch(() => {}) }, [v?.image])
 
-  if (loadError) return html`<main key="detail-err"><a class="ghost" href="#/"><${Icon} name="back" size=${18} />חזרה</a><p class="error">${loadError}</p></main>`
+  if (loadError) return html`<main key="detail-err"><a class="ghost" href="#/m/vouchers"><${Icon} name="back" size=${18} />חזרה</a><p class="error">${loadError}</p></main>`
   if (!v) return html`<main key="detail-load"><div class="skeleton" style="height:210px;margin-top:56px"></div><div class="skeleton" style="margin-top:12px"></div></main>`
 
   const status = statusOf(v)
@@ -274,7 +274,7 @@ function Detail({ id }) {
     if (!confirm(`למחוק את השובר של ${v.store}? אי אפשר לבטל.`)) return
     try {
       await api.deleteItem(COLLECTION, id)
-      go("/")
+      go("/m/vouchers")
       toast("השובר נמחק")
     } catch (err) {
       setError(api.errorMessage(err))
@@ -308,7 +308,7 @@ function Detail({ id }) {
 
   return html`<main key="detail">
     <header class="top">
-      <a class="ghost" href="#/"><${Icon} name="back" size=${18} />חזרה</a>
+      <a class="ghost" href="#/m/vouchers"><${Icon} name="back" size=${18} />חזרה</a>
       <span></span>
       <button class="ghost" onClick=${() => { setForm(toForm(v)); setEditing(true) }}><${Icon} name="pencil" size=${16} />עריכה</button>
     </header>
@@ -472,7 +472,7 @@ export const vouchers = {
     partial: "רק חלק מהשובר קריא. מלא את החסר.",
   },
   detailPath,
-  listPath: "/",
+  listPath: "/m/vouchers",
   List,
   Detail,
   Register,

@@ -39,6 +39,10 @@ export const changeBalance = (id, body) => pb.send(`/api/vouchers/${id}/balance`
 // payload: { media_type, data } for a file or { text } for pasted text.
 export const extract = (module, payload) => pb.send("/api/extract", { method: "POST", body: { module, ...payload } })
 
+export const getHome = (days = 60) => pb.send(`/api/home?days=${days}`, { method: "GET" })
+export const snoozeDeadline = (id, days) => pb.send(`/api/deadlines/${id}/snooze`, { method: "POST", body: { days } })
+export const dismissDeadline = (id) => pb.send(`/api/deadlines/${id}/dismiss`, { method: "POST" })
+
 export const getQuota = () => pb.send("/api/settings/bulk-mode", { method: "GET" })
 export const enableBulkMode = () => pb.send("/api/settings/bulk-mode", { method: "POST" })
 

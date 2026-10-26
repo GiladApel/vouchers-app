@@ -359,3 +359,17 @@ body:has(.overlay) .bottom-nav { display: none; }
 .paste-text { width: 100%; min-height: 200px; }
 .flag-card { display: grid; gap: 8px; }
 .flag-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.stat { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; display: grid; gap: 2px; align-content: start; color: var(--text); }
+.stat:last-child { grid-column: 1 / -1; }
+.stat .label { color: var(--muted); font-size: .85rem; }
+.stat .value { display: flex; gap: 10px; flex-wrap: wrap; font-size: 1.4rem; font-weight: 800; }
+.stat.alert .value { color: var(--danger); }
+.group-title { margin: 14px 0 6px; color: var(--muted); font-size: .9rem; font-weight: 600; }
+.voucher.attention { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; }
+.attention-main { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; color: inherit; }
+.attention-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; background: var(--accent-soft); color: var(--accent); flex: none; }
+.attention-text { display: grid; flex: 1; min-width: 0; }
+.attention-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attention-actions { display: flex; gap: 6px; flex-wrap: wrap; flex-basis: 100%; }

@@ -1,7 +1,7 @@
 // App shell only. API calls and files are never cached: a stale balance at the register costs money.
-const CACHE = "shell-v9"
+const CACHE = "shell-v10"
 const SHELL = [
-  "/", "/index.html", "/styles.css", "/app.js", "/settings.js",
+  "/", "/index.html", "/styles.css", "/app.js", "/settings.js", "/home.js",
   "/core/api.js", "/core/util.js", "/core/ui.js", "/core/upload.js", "/core/barcode.js", "/core/router.js",
   "/components/ItemForm.js", "/components/ReviewFlow.js", "/components/BottomNav.js",
   "/modules/index.js", "/modules/vouchers.js", "/modules/warranties.js", "/modules/subscriptions.js", "/modules/documents.js", "/core/subs-logic.js",

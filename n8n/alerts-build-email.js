@@ -12,6 +12,7 @@ const WHAT = {
   subscription_billing: "חיוב",
   document_expiry: "פג תוקף",
 }
+const SECTION = { voucher: "שוברים", subscription: "מנויים", document: "מסמכים", warranty: "אחריות" }
 const SYMBOL = { ILS: "₪", USD: "$", EUR: "€" }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]))
 const money = (n, cur) => `${SYMBOL[cur] || ""}${Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 })}${SYMBOL[cur] || !cur ? "" : " " + cur}`
@@ -24,7 +25,7 @@ const subject = items.length === 1
   ? `⏰ ${first.title}${first.amount ? ` (${money(first.amount, first.currency)})` : ""} ${WHAT[first.kind] || "מועד"} ${when(first.days_left)}`
   : `⏰ ${items.length} ${allVouchers ? "שוברים עומדים לפוג" : "פריטים דורשים תשומת לב"}, הקרוב ${when(first.days_left)}`
 
-const rows = items.map((i) => {
+const row = (i) => {
   const color = i.days_left <= 1 ? "#b91c1c" : i.days_left <= 7 ? "#b45309" : "#0f766e"
   const link = `${APP}/#/m/${ROUTE[i.item_type] || "vouchers"}/${esc(i.item_id)}`
   return `<tr>
@@ -32,7 +33,13 @@ const rows = items.map((i) => {
     <td style="padding:12px 8px;border-bottom:1px solid #e2e8f0" dir="ltr">${i.amount ? esc(money(i.amount, i.currency)) : ""}</td>
     <td style="padding:12px 8px;border-bottom:1px solid #e2e8f0;color:${color};font-weight:600">${when(i.days_left)}<br><span style="font-weight:400;color:#64748b">${date(i.due_date)}</span></td>
   </tr>`
-}).join("")
+}
+
+// One section per module (in the app's tab order), each sorted by how soon it is. Vouchers-only mail keeps the original plain look.
+const sections = Object.keys(SECTION).map((type) => [type, items.filter((i) => i.item_type === type)]).filter(([, list]) => list.length)
+const rows = allVouchers
+  ? items.map(row).join("")
+  : sections.map(([type, list]) => `<tr><td colspan="3" style="padding:14px 8px 4px;color:#0f766e;font-weight:700;font-size:14px">${SECTION[type]}</td></tr>${list.map(row).join("")}`).join("")
 
 const html = `<div dir="rtl" style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a">
   <h2 style="margin:0 0 4px">${allVouchers ? "שוברים שעומדים לפוג" : "דורש תשומת לב"}</h2>

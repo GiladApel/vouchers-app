@@ -240,6 +240,37 @@ routerAdd("GET", "/api/internal/stats", (e) => {
   })
 })
 
+// ---------- Home screen ----------
+
+routerAdd("GET", "/api/home", (e) => {
+  const q = e.requestInfo().query
+  const today = /^\d{4}-\d{2}-\d{2}$/.test(q.today || "") ? q.today : new DateTime().string().slice(0, 10)
+  const days = Math.max(1, Math.min(365, parseInt(q.days || "60", 10) || 60))
+  const deps = { visibleFilter: require(`${__hooks}/lib/deadlines.js`).visibleFilter, subs: require(`${__hooks}/lib/subs.js`) }
+  return e.json(200, require(`${__hooks}/lib/home.js`).build(e.app, deps, e.auth.id, today, days))
+}, $apis.requireAuth("users"))
+
+// Hide a deadline from the home screen and the email until a date, or for good for its current due date.
+routerAdd("POST", "/api/deadlines/{id}/snooze", (e) => {
+  const days = Number(e.requestInfo().body.days)
+  if (![1, 3, 7, 30].includes(days)) throw new BadRequestError("days must be 1, 3, 7 or 30")
+  const q = e.requestInfo().query
+  const today = /^\d{4}-\d{2}-\d{2}$/.test(q.today || "") ? q.today : new DateTime().string().slice(0, 10)
+  try {
+    return e.json(200, { deadline: require(`${__hooks}/lib/home.js`).snooze(e.app, e.request.pathValue("id"), today, days) })
+  } catch (_) {
+    throw new NotFoundError("not found")
+  }
+}, $apis.requireAuth("users"))
+
+routerAdd("POST", "/api/deadlines/{id}/dismiss", (e) => {
+  try {
+    return e.json(200, { deadline: require(`${__hooks}/lib/home.js`).dismiss(e.app, e.request.pathValue("id")) })
+  } catch (_) {
+    throw new NotFoundError("not found")
+  }
+}, $apis.requireAuth("users"))
+
 // ---------- Export / import (JSON backup without images) ----------
 
 routerAdd("GET", "/api/export", (e) => {

@@ -8,6 +8,7 @@ import { ReviewFlow } from "./components/ReviewFlow.js"
 import { BottomNav } from "./components/BottomNav.js"
 import { MODULES, byRoute, byType } from "./modules/index.js"
 import { Settings } from "./settings.js"
+import { Home } from "./home.js"
 
 const html = htm.bind(h)
 
@@ -22,7 +23,7 @@ function App() {
   return html`${authed ? screenFor(parts, query) : html`<${Login} />`}${nav && html`<${BottomNav} parts=${parts} />`}<${Toasts} />`
 }
 
-// Routes: #/ · #/m/:route[/:id[/register]] · #/add[?type=] · #/settings. Legacy #/v/:id[/register] still works (old email links).
+// Routes: #/ (home) · #/m/:route[/:id[/register]] · #/add[?type=] · #/settings. Legacy #/v/:id[/register] still works (old email links).
 function screenFor(parts, query) {
   const [page, a, b, c] = parts
   if (page === "settings") return html`<${Settings} />`
@@ -37,7 +38,8 @@ function screenFor(parts, query) {
   let module, id, sub
   if (page === "v") [module, id, sub] = [byType("voucher"), a, b]
   else if (page === "m") [module, id, sub] = [byRoute(a), b, c]
-  module = module || MODULES[0]
+  // Home for "#/" and for links to modules that no longer have a screen (e.g. old warranty emails).
+  if (!module) return html`<${Home} />`
   if (id && sub === "register" && module.Register) return html`<${module.Register} id=${id} />`
   if (id) return html`<${module.Detail} key=${id} id=${id} />`
   return html`<${module.List} />`

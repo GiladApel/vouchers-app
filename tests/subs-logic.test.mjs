@@ -66,5 +66,9 @@ check("advance: semiannual", adv("2026-08-31", "semiannual") === "2027-02-28")
 check("advance: yearly from 29 Feb", adv("2028-02-29", "yearly") === "2029-02-28")
 check("advance: weekly", adv("2026-12-28", "weekly") === "2027-01-04")
 
+const sets = [subs.map((x) => ({ ...x, service_key: normalizeKey(x.service) })), dup, sim, [old("m-stale", "monthly", 61), old("y-fresh", "yearly", 700), old("y-stale", "yearly", 731), old("paused", "monthly", 400, { status: "paused" })]]
+check("server flags() matches the client flags() on every sample set", sets.every((set) => JSON.stringify(server.flags(set, today)) === JSON.stringify(flags(set, today))))
+check("server monthlyCost() matches the client", ["weekly", "monthly", "quarterly", "semiannual", "yearly"].every((c) => near(server.monthlyCost(37, c), monthlyCost(37, c))))
+
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

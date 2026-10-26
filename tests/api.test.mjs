@@ -281,6 +281,9 @@ await call("PATCH", `/api/collections/alert_rules/records/${vrule.id}`, { token,
 
 // ===================== Phase 1: warranties =====================
 const WCOL = "/api/collections/warranties/records"
+const wRules = (await call("GET", "/api/collections/alert_rules/records", { token })).j.items.filter((r) => ["warranty_end", "return_window"].includes(r.kind))
+check("migration muted the warranty alert rules (tab dropped)", wRules.length === 2 && wRules.every((r) => r.enabled === false), JSON.stringify(wRules))
+for (const r of wRules) await call("PATCH", `/api/collections/alert_rules/records/${r.id}`, { token, body: { enabled: true } })
 const rlSettings = (await call("GET", "/api/settings", { token: admin })).j
 await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: { ...rlSettings.rateLimits, rules: rlSettings.rateLimits.rules.map((r) => (/import|export/.test(r.label) ? { ...r, maxRequests: 1000 } : r)) } } })
 const day = (n) => plus(n).slice(0, 10)
@@ -373,6 +376,7 @@ if (process.env.PRIVACY_TESTS === "1") {
   await call("DELETE", `${WCOL}/${pw.id}`, { token })
 }
 await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: rlSettings.rateLimits } })
+for (const r of wRules) await call("PATCH", `/api/collections/alert_rules/records/${r.id}`, { token, body: { enabled: false } })
 for (const id of [w1.j.id, ...Object.values(wa)]) await call("DELETE", `${WCOL}/${id}`, { token })
 check("deleting warranties leaves no deadlines behind", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.every((i) => i.item_type !== "warranty"))
 
@@ -496,6 +500,69 @@ check("deleting documents leaves no deadlines behind", (await internal("GET", `/
 check("extract: the document module is refused", (await call("POST", "/api/extract", { token: tokenB, body: { module: "document", media_type: "image/png", data: "AAAA" } })).s === 400)
 const autoDoc = await call("POST", "/api/extract", { token: tokenB, body: { module: "auto", media_type: "image/png", data: "DOCUAAAA" } })
 check("extract: auto-detect can't return document even if the classifier says so", autoDoc.s === 502 && !autoDoc.j.items && autoDoc.j.module !== "document", JSON.stringify(autoDoc.j))
+
+// ===================== Phase 4: home screen, snooze / dismiss =====================
+check("home requires login", (await call("GET", "/api/home")).s === 401)
+check("snooze requires login", (await call("POST", "/api/deadlines/abc/snooze", { body: { days: 1 } })).s === 401)
+const hv = {
+  soon: (await call("POST", "/api/collections/vouchers/records", { token, body: { store: "H-soon", currency: "ILS", amount: 100, balance: 100, expires_at: plus(3) } })).j,
+  far: (await call("POST", "/api/collections/vouchers/records", { token, body: { store: "H-far", currency: "ILS", amount: 100, balance: 70, expires_at: plus(100) } })).j,
+  used: (await call("POST", "/api/collections/vouchers/records", { token, body: { store: "H-used", currency: "ILS", amount: 100, balance: 100, marked_used: true, expires_at: plus(4) } })).j,
+  gone: (await call("POST", "/api/collections/vouchers/records", { token, body: { store: "H-expired", currency: "ILS", amount: 100, balance: 100, expires_at: plus(-20) } })).j,
+  usd: (await call("POST", "/api/collections/vouchers/records", { token, body: { store: "H-usd", currency: "USD", amount: 50, balance: 50 } })).j,
+}
+const hs = {
+  yearly: await mks("H-yearly", { cycle: "yearly", amount: 400, next_billing: plus(10) }),
+  m1: await mks("H-m1", { amount: 50 }),
+  m2: await mks("H-m2", { amount: 30, status: "paused" }),
+  dup1: await mks("Dupli Inc", { amount: 11 }),
+  dup2: await mks("Dupli", { amount: 12 }),
+}
+const hd = {
+  doc: (await mkd("H-doc", { expiry_date: plus(20) })).j,
+  overdue: (await mkd("H-overdue", { expiry_date: plus(-3) })).j,
+  stale: (await mkd("H-stale", { expiry_date: plus(-10) })).j,
+}
+const hw = await mkw("H-warranty", { warranty_end: plus(2), return_end: plus(1) })
+let homeData = (await call("GET", "/api/home", { token })).j
+const att = (h) => h.attention.map((a) => a.title)
+check("home: attention lists vouchers, subscriptions and documents with scores", ["H-soon", "H-yearly", "H-doc", "H-overdue"].every((t) => att(homeData).includes(t)), JSON.stringify(att(homeData)))
+check("home: far-off, used, expired and stale-overdue items are left out", ["H-far", "H-used", "H-expired", "H-stale"].every((t) => !att(homeData).includes(t)), JSON.stringify(att(homeData)))
+check("home: warranties never appear (their tab was dropped)", !att(homeData).includes("H-warranty") && !homeData.attention.some((a) => a.item_type === "warranty"))
+check("home: overdue-but-open first, then by urgency", att(homeData)[0] === "H-overdue" && att(homeData).indexOf("H-soon") < att(homeData).indexOf("H-yearly") && att(homeData).indexOf("H-yearly") < att(homeData).indexOf("H-doc"), JSON.stringify(att(homeData)))
+const hsoon = homeData.attention.find((a) => a.title === "H-soon")
+check("home: item fields and score = weight / (days + 1)", hsoon.days_left === 3 && hsoon.kind === "voucher_expiry" && hsoon.item_id === hv.soon.id && hsoon.amount === 100 && hsoon.score === 0.5 && homeData.attention.find((a) => a.title === "H-overdue").days_left === -3, JSON.stringify(hsoon))
+const allV = (await call("GET", "/api/collections/vouchers/records?perPage=500", { token })).j.items
+const expectBalance = (cur) => Math.round(allV.filter((v) => !v.marked_used && v.balance > 0 && (!v.expires_at || v.expires_at.slice(0, 10) >= today) && v.currency === cur).reduce((n, v) => n + v.balance, 0) * 100) / 100
+check("home: voucher balance counts only open, unexpired vouchers, per currency", homeData.totals.voucher_balance.ILS === expectBalance("ILS") && homeData.totals.voucher_balance.USD === 50, JSON.stringify([homeData.totals, expectBalance("ILS")]))
+const allS = (await call("GET", `${SCOL}?perPage=500`, { token })).j.items
+const expectMonthly = Math.round(allS.filter((s) => s.status === "active").reduce((n, s) => n + s.amount * { weekly: 52 / 12, monthly: 1, quarterly: 1 / 3, semiannual: 1 / 6, yearly: 1 / 12 }[s.cycle], 0) * 100) / 100
+check("home: subscription totals, active only, yearly = monthly x 12", homeData.totals.subs_monthly.ILS === expectMonthly && Math.abs(homeData.totals.subs_yearly.ILS - expectMonthly * 12) < 0.1, JSON.stringify([homeData.totals, expectMonthly]))
+check("home: expiring_30d counts voucher and document expiries only", homeData.totals.expiring_30d === homeData.attention.filter((a) => ["voucher_expiry", "document_expiry"].includes(a.kind) && a.days_left >= 0 && a.days_left <= 30).length && homeData.totals.expiring_30d >= 2)
+const dupFlag = homeData.subscription_flags.find((f) => f.reason === "duplicate")
+check("home: duplicate subscription flag with names", dupFlag && dupFlag.ids.includes(hs.dup1.id) && dupFlag.ids.includes(hs.dup2.id) && dupFlag.names.length === 2, JSON.stringify(homeData.subscription_flags))
+check("home: days parameter limits the window", !att((await call("GET", "/api/home?days=15", { token })).j).includes("H-doc") && att((await call("GET", "/api/home?days=15", { token })).j).includes("H-yearly"))
+check("home: user B sees the same shared items", att((await call("GET", "/api/home", { token: tokenB })).j).join() === att(homeData).join())
+
+check("snooze: bad days rejected", (await call("POST", `/api/deadlines/${hsoon.deadline_id}/snooze`, { token, body: { days: 5 } })).s === 400)
+check("snooze: unknown deadline is 404", (await call("POST", "/api/deadlines/zzzzzzzzzzzzzzz/snooze", { token, body: { days: 1 } })).s === 404)
+const sn = await call("POST", `/api/deadlines/${hsoon.deadline_id}/snooze`, { token, body: { days: 7 } })
+check("snooze: returns the deadline with snoozed_until", sn.s === 200 && sn.j.deadline.snoozed_until.slice(0, 10) === plus(7).slice(0, 10), JSON.stringify(sn.j))
+check("snooze: hidden from home until then", !att((await call("GET", "/api/home", { token })).j).includes("H-soon"))
+check("snooze: hidden from the email digest too", !(await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.some((i) => i.item_id === hv.soon.id))
+check("snooze: back after the date passes", (await call("GET", `/api/home?today=${plus(8).slice(0, 10)}`, { token })).j.attention.some((a) => a.title === "H-soon"))
+
+const hdoc = homeData.attention.find((a) => a.title === "H-doc")
+check("dismiss: ok and the item leaves the home screen", (await call("POST", `/api/deadlines/${hdoc.deadline_id}/dismiss`, { token })).s === 200 && !att((await call("GET", "/api/home", { token })).j).includes("H-doc"))
+await call("PATCH", `${DCOL}/${hd.doc.id}`, { token, body: { expiry_date: plus(30) } })
+check("dismiss: a renewed (new) due date shows again", att((await call("GET", "/api/home", { token })).j).includes("H-doc"))
+check("dismiss: needs login", (await call("POST", `/api/deadlines/${hdoc.deadline_id}/dismiss`)).s === 401)
+
+for (const v of Object.values(hv)) await call("DELETE", `/api/collections/vouchers/records/${v.id}`, { token })
+for (const s of Object.values(hs)) await call("DELETE", `${SCOL}/${s.id}`, { token })
+for (const d of Object.values(hd)) await call("DELETE", `${DCOL}/${d.id}`, { token })
+await call("DELETE", `${WCOL}/${hw.id}`, { token })
+check("home: empty once everything is deleted", (await call("GET", "/api/home", { token })).j.attention.length === 0)
 
 // --- extraction routing + quota (raise the IP rate limit first so only the quota can say 429)
 const settingsAdm = (await call("GET", "/api/settings", { token: admin })).j
