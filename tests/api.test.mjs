@@ -172,13 +172,22 @@ check("deleting vouchers removes their deadlines", (await internal("GET", `/api/
 
 // ===================== Phase 0: shared layer =====================
 const USER_B = { email: "b@test.local", password: "UserBPassw0rd!x" }
+const USER_C = { email: "c@test.local", password: "UserCPassw0rd!x" }
+// A was created without a household, so it got its own; B joins A's household, C gets a separate one.
+const hhOfA = (await call("GET", `/api/collections/users/records/${ok.j.record.id}`, { token: admin })).j.household
 const mkB = await call("POST", "/api/collections/users/records", {
-  token: admin, body: { email: USER_B.email, password: USER_B.password, passwordConfirm: USER_B.password },
+  token: admin, body: { email: USER_B.email, password: USER_B.password, passwordConfirm: USER_B.password, household: hhOfA },
 })
+const mkC = await call("POST", "/api/collections/users/records", {
+  token: admin, body: { email: USER_C.email, password: USER_C.password, passwordConfirm: USER_C.password },
+})
+check("third user (own household) created", mkC.s === 200, JSON.stringify(mkC.j))
 check("second user created", mkB.s === 200, JSON.stringify(mkB.j))
 await new Promise((r) => setTimeout(r, 11000)) // auth rate limit (3 per 10s)
 const tokenB = (await call("POST", "/api/collections/users/auth-with-password", { body: { identity: USER_B.email, password: USER_B.password } })).j?.token
 check("second user can log in", Boolean(tokenB))
+const tokenC = (await call("POST", "/api/collections/users/auth-with-password", { body: { identity: USER_C.email, password: USER_C.password } })).j?.token
+const userC = mkC.j.id
 const userA = ok.j.record.id
 const userB = mkB.j.id
 const deadlinesOf = async (id, tk = token) =>
@@ -550,7 +559,9 @@ const sn = await call("POST", `/api/deadlines/${hsoon.deadline_id}/snooze`, { to
 check("snooze: returns the deadline with snoozed_until", sn.s === 200 && sn.j.deadline.snoozed_until.slice(0, 10) === plus(7).slice(0, 10), JSON.stringify(sn.j))
 check("snooze: hidden from home until then", !att((await call("GET", "/api/home", { token })).j).includes("H-soon"))
 check("snooze: hidden from the email digest too", !(await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.some((i) => i.item_id === hv.soon.id))
-check("snooze: back after the date passes", (await call("GET", `/api/home?today=${plus(8).slice(0, 10)}`, { token })).j.attention.some((a) => a.title === "H-soon"))
+const hyear = homeData.attention.find((a) => a.title === "H-yearly")
+await call("POST", `/api/deadlines/${hyear.deadline_id}/snooze`, { token, body: { days: 7 } })
+check("snooze: gone until the date, back after it passes", !att((await call("GET", "/api/home", { token })).j).includes("H-yearly") && (await call("GET", `/api/home?today=${plus(8).slice(0, 10)}`, { token })).j.attention.some((a) => a.title === "H-yearly"))
 
 const hdoc = homeData.attention.find((a) => a.title === "H-doc")
 check("dismiss: ok and the item leaves the home screen", (await call("POST", `/api/deadlines/${hdoc.deadline_id}/dismiss`, { token })).s === 200 && !att((await call("GET", "/api/home", { token })).j).includes("H-doc"))
@@ -622,6 +633,97 @@ for (const bad of ["..%2Fdata.db", "evil.txt", "a%2Fb.zip"]) {
   const s = (await fetch(B + `/api/internal/backup/${bad}`, { headers: hdr })).status
   check(`backup download rejects ${bad}`, s === 400 || s === 404, `${s}`)
 }
+
+// ===================== Multi-user M1: households and isolation =====================
+// A and B share a household (set up at the top); C is alone in another one.
+const asUser = (id) => call("GET", `/api/collections/users/records/${id}`, { token: admin })
+const hhA = (await asUser(userA)).j.household
+const hhB = (await asUser(userB)).j.household
+const hhC = (await asUser(userC)).j.household
+check("households: A and B together, C separate, all set", hhA && hhA === hhB && hhC && hhC !== hhA, JSON.stringify([hhA, hhB, hhC]))
+check("household: new users are notified by email by default", (await asUser(userC)).j.notify_email === true)
+const hhRulesC = (await call("GET", "/api/collections/alert_rules/records", { token: tokenC })).j.items
+check("household: C got its own default alert rules (5, warranty muted)", hhRulesC.length === 5 && hhRulesC.find((r) => r.kind === "voucher_expiry").thresholds.join() === "14,7,1" && hhRulesC.find((r) => r.kind === "warranty_end").enabled === false, JSON.stringify(hhRulesC))
+const rulesAIds = (await call("GET", "/api/collections/alert_rules/records", { token })).j.items.map((r) => r.id)
+check("household: C's rules are not A's rules", rulesAIds.length === 5 && !hhRulesC.some((r) => rulesAIds.includes(r.id)))
+
+const cVoucher = (await call("POST", "/api/collections/vouchers/records", { token: tokenC, body: { store: "C-voucher", currency: "ILS", amount: 100, balance: 100, expires_at: plus(5), household: hhA } })).j
+check("create: a client-supplied household is ignored (C's item lands in C's household)", cVoucher.household === hhC && cVoucher.owner === userC, JSON.stringify(cVoucher))
+const cSub = (await call("POST", SCOL, { token: tokenC, body: { service: "C-sub", amount: 10, currency: "ILS", cycle: "yearly", status: "active", next_billing: plus(6) } })).j
+const cWarr = (await call("POST", WCOL, { token: tokenC, body: { product: "C-warranty", warranty_end: plus(4) } })).j
+const cDocForm = new FormData(); cDocForm.append("title", "C-doc"); cDocForm.append("expiry_date", plus(7)); cDocForm.append("file", new Blob([png], { type: "image/png" }), "c.png")
+const cDoc = (await call("POST", DCOL, { token: tokenC, form: cDocForm })).j
+const aVoucher = (await call("POST", "/api/collections/vouchers/records", { token, body: { store: "A-voucher", currency: "ILS", amount: 100, balance: 100, expires_at: plus(5) } })).j
+const cDl = (await call("GET", `/api/collections/deadlines/records?filter=${encodeURIComponent(`item_id="${cVoucher.id}"`)}`, { token: tokenC })).j.items
+check("deadlines carry the item's household", cDl.length === 1 && cDl[0].household === hhC, JSON.stringify(cDl))
+
+const colls = [["vouchers", cVoucher.id], ["subscriptions", cSub.id], ["warranties", cWarr.id], ["documents", cDoc.id]]
+for (const [col, id] of colls) {
+  const lst = (await call("GET", `/api/collections/${col}/records?perPage=500`, { token })).j.items || []
+  check(`isolation: A can't list C's ${col}`, !lst.some((r) => r.id === id))
+  check(`isolation: A can't view C's ${col}`, (await call("GET", `/api/collections/${col}/records/${id}`, { token })).s === 404)
+  check(`isolation: A can't update C's ${col}`, (await call("PATCH", `/api/collections/${col}/records/${id}`, { token, body: { notes: "hacked" } })).s === 404)
+  check(`isolation: A can't delete C's ${col}`, (await call("DELETE", `/api/collections/${col}/records/${id}`, { token })).s === 404)
+  check(`isolation: B (A's household) can't see C's ${col}`, (await call("GET", `/api/collections/${col}/records/${id}`, { token: tokenB })).s === 404)
+  check(`isolation: C still has its ${col} item`, (await call("GET", `/api/collections/${col}/records/${id}`, { token: tokenC })).s === 200)
+}
+const cLst = (await call("GET", "/api/collections/vouchers/records?perPage=500", { token: tokenC })).j.items
+check("isolation: C can't see A's vouchers", cLst.length === 1 && cLst[0].id === cVoucher.id && !cLst.some((v) => v.id === aVoucher.id), JSON.stringify(cLst.map((v) => v.store)))
+check("isolation: A sees only its own deadlines", !(await call("GET", "/api/collections/deadlines/records?perPage=500", { token })).j.items.some((d) => d.household === hhC))
+check("isolation: A can't fetch C's deadline by id", (await call("GET", `/api/collections/deadlines/records/${cDl[0].id}`, { token })).s === 404)
+const cFileToken = (await call("POST", "/api/files/token", { token })).j.token
+check("isolation: A can't download C's document even with a valid file token", (await fetch(B + `/api/files/documents/${cDoc.id}/${cDoc.file}?token=${cFileToken}`)).status === 404)
+check("isolation: voucher_usage follows the voucher's household", (await call("POST", `/api/vouchers/${cVoucher.id}/balance`, { token, body: { mode: "use", amount: 1 } })).s === 404)
+check("isolation: C can use its own voucher balance", (await call("POST", `/api/vouchers/${cVoucher.id}/balance`, { token: tokenC, body: { mode: "use", amount: 1 } })).s === 200)
+check("isolation: A can't read C's usage rows", ((await call("GET", "/api/collections/voucher_usage/records?perPage=500", { token })).j.items || []).every((u) => u.voucher !== cVoucher.id))
+check("isolation: C reads its usage rows", ((await call("GET", "/api/collections/voucher_usage/records", { token: tokenC })).j.items || []).some((u) => u.voucher === cVoucher.id))
+
+const homeA = (await call("GET", "/api/home", { token })).j
+const homeC = (await call("GET", "/api/home", { token: tokenC })).j
+check("isolation: /api/home shows each household only its own", !JSON.stringify(homeA).includes("C-") && homeC.attention.length >= 3 && homeC.attention.every((a) => a.title.startsWith("C-")) && !JSON.stringify(homeC).includes("A-voucher"), JSON.stringify([homeA.attention.map((a) => a.title), homeC.attention.map((a) => a.title)]))
+check("isolation: home totals are per household", homeC.totals.voucher_balance.ILS === 99 && homeC.totals.subs_monthly.ILS !== undefined)
+const expA = (await call("GET", "/api/export", { token })).j
+const expC = (await call("GET", "/api/export", { token: tokenC })).j
+check("isolation: export contains only the caller's household", expA.vouchers.every((v) => v.household === hhA) && !JSON.stringify(expA).includes("C-voucher") && expC.vouchers.length === 1 && expC.subscriptions.length === 1 && expC.warranties.length === 1 && expC.documents.length === 1 && expC.alert_rules.length === 5, JSON.stringify(Object.fromEntries(Object.entries(expC).map(([k, v]) => [k, Array.isArray(v) ? v.length : v]))))
+const hdl = (await call("GET", "/api/home", { token: tokenC })).j.attention.find((a) => a.title === "C-doc")
+check("isolation: A can't snooze C's deadline", (await call("POST", `/api/deadlines/${hdl.deadline_id}/snooze`, { token, body: { days: 7 } })).s === 404)
+check("isolation: A can't dismiss C's deadline", (await call("POST", `/api/deadlines/${hdl.deadline_id}/dismiss`, { token })).s === 404)
+check("isolation: C can snooze its own deadline", (await call("POST", `/api/deadlines/${hdl.deadline_id}/snooze`, { token: tokenC, body: { days: 1 } })).s === 200)
+
+// alert rules are per household
+const ruleA = (await call("GET", "/api/collections/alert_rules/records", { token })).j.items.find((r) => r.kind === "voucher_expiry")
+const ruleC = hhRulesC.find((r) => r.kind === "voucher_expiry")
+check("isolation: C can't edit A's alert rule", (await call("PATCH", `/api/collections/alert_rules/records/${ruleA.id}`, { token: tokenC, body: { thresholds: [99] } })).s === 404)
+check("household: C can edit its own alert rule without touching A's", (await call("PATCH", `/api/collections/alert_rules/records/${ruleC.id}`, { token: tokenC, body: { thresholds: [10] } })).s === 200 && (await call("GET", `/api/collections/alert_rules/records/${ruleA.id}`, { token })).j.thresholds.join() === "14,7,1")
+check("household: alert rule can't be moved to another household", (await call("PATCH", `/api/collections/alert_rules/records/${ruleC.id}`, { token: tokenC, body: { household: hhA } })).s >= 400)
+
+// the email feed uses each household's own thresholds and can be limited to one household
+const dueC = (await internal("GET", `/api/internal/alerts/due?today=${today}&household=${hhC}`)).j.items
+check("alerts: household filter returns only that household, with its own thresholds", dueC.length > 0 && dueC.every((i) => i.household === hhC) && dueC.find((i) => i.title === "C-voucher").threshold === 10, JSON.stringify(dueC.map((i) => [i.title, i.threshold])))
+const dueA = (await internal("GET", `/api/internal/alerts/due?today=${today}&household=${hhA}`)).j.items
+check("alerts: A's household feed has no C items", dueA.every((i) => i.household === hhA) && !dueA.some((i) => i.title.startsWith("C-")))
+
+// users can't promote themselves or move household
+for (const field of [{ is_admin: true }, { household: hhA }, { disabled: true }]) {
+  const r = await call("PATCH", `/api/collections/users/records/${userC}`, { token: tokenC, body: field })
+  check(`escalation: a user can't set ${Object.keys(field)[0]} on themselves`, r.s >= 400, `${r.s}`)
+}
+check("escalation: a user can change their own notify_email", (await call("PATCH", `/api/collections/users/records/${userC}`, { token: tokenC, body: { notify_email: false } })).s === 200)
+check("escalation: a user can't read another user's record", (await call("GET", `/api/collections/users/records/${userA}`, { token: tokenC })).s === 404)
+check("escalation: users can't be listed across households", ((await call("GET", "/api/collections/users/records", { token: tokenC })).j.items || []).every((u) => u.id === userC))
+check("households: C reads only its own household, not A's", (await call("GET", `/api/collections/households/records/${hhC}`, { token: tokenC })).s === 200 && (await call("GET", `/api/collections/households/records/${hhA}`, { token: tokenC })).s === 404)
+check("households: not writable by users", (await call("POST", "/api/collections/households/records", { token: tokenC, body: { name: "x" } })).s >= 400 && (await call("PATCH", `/api/collections/households/records/${hhC}`, { token: tokenC, body: { name: "x" } })).s >= 400)
+
+// import stamps the importer's household and ignores someone else's owner
+const impC = await call("POST", "/api/import", { token: tokenC, body: { dry_run: false, data: { version: 2, vouchers: [{ ...aVoucher, id: "iiiiiiiiiiiiiii", owner: userA }], voucher_usage: [], alert_rules: [] } } })
+const impRow = (await call("GET", "/api/collections/vouchers/records/iiiiiiiiiiiiiii", { token: tokenC })).j
+check("import: rows land in the importer's household and owner falls back to the importer", impC.s === 200 && impRow.household === hhC && impRow.owner === userC, JSON.stringify([impC.j, impRow]))
+check("import: A can't see what C imported", (await call("GET", "/api/collections/vouchers/records/iiiiiiiiiiiiiii", { token })).s === 404)
+
+for (const [col, id] of colls) await call("DELETE", `/api/collections/${col}/records/${id}`, { token: tokenC })
+await call("DELETE", "/api/collections/vouchers/records/iiiiiiiiiiiiiii", { token: tokenC })
+await call("DELETE", `/api/collections/vouchers/records/${aVoucher.id}`, { token })
+check("household: stats count households and users", (await internal("GET", "/api/internal/stats")).j.households >= 2)
 
 // --- headers + static
 const home = await fetch(B + "/")

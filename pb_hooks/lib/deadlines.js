@@ -58,11 +58,10 @@ const TYPES = {
   },
 }
 
-// TODO(privacy): when private items are enabled, return
-//   ` && (visibility = 'shared' || owner = {:viewer})`
-// and pass { viewer: userId } in the filter params. Everything is shared today, so no extra condition.
-function visibleFilter(userId) {
-  return ""
+// Which rows a user may see, as a filter suffix plus its params. Household scope today.
+// TODO(privacy, M2): also require ` && (visibility = 'shared' || owner = {:me})` and pass me: user.id.
+function scope(user) {
+  return { filter: " && household = {:hh}", params: { hh: user ? user.getString("household") : "" } }
 }
 
 function find(app, type, id, kind) {
@@ -94,6 +93,7 @@ function sync(app, type, record) {
     d.set("status", s.open ? "open" : "done")
     d.set("visibility", record.getString("visibility") || "shared")
     d.set("owner", record.getString("owner"))
+    d.set("household", record.getString("household"))
     app.save(d)
   }
 }
@@ -125,9 +125,9 @@ function resyncAll(app) {
   return { synced, orphans }
 }
 
-function rulesByKind(app) {
+function rulesByKind(app, householdId) {
   const out = {}
-  for (const r of app.findAllRecords("alert_rules")) {
+  for (const r of app.findRecordsByFilter("alert_rules", "household = {:hh}", "", 100, 0, { hh: householdId })) {
     let t = r.get("thresholds")
     try { t = JSON.parse(String(t)) } catch (_) {}
     out[r.getString("kind")] = {
@@ -139,13 +139,16 @@ function rulesByKind(app) {
 }
 
 // Items to alert about on `today` (YYYY-MM-DD): smallest threshold reached and not yet sent for this due date.
-function dueItems(app, today, userId) {
-  const rules = rulesByKind(app)
+// Rules are per household. `householdId` limits the run to one household (empty = all; only Gilad's exists until per-user digests, M4).
+function dueItems(app, today, householdId) {
+  const rulesCache = {}
   const items = []
-  const list = app.findRecordsByFilter("deadlines", "status = 'open' && due_date >= {:today}" + visibleFilter(userId),
-    "due_date", 2000, 0, { today: today + " 00:00:00.000Z", viewer: userId || "" })
+  const list = app.findRecordsByFilter("deadlines", "status = 'open' && due_date >= {:today}" + (householdId ? " && household = {:hh}" : ""),
+    "due_date", 2000, 0, { today: today + " 00:00:00.000Z", hh: householdId || "" })
   for (const d of list) {
-    const rule = rules[d.getString("kind")]
+    const hh = d.getString("household")
+    if (!rulesCache[hh]) rulesCache[hh] = rulesByKind(app, hh)
+    const rule = rulesCache[hh][d.getString("kind")]
     if (!rule || !rule.enabled) continue
     const due = d.getString("due_date").slice(0, 10)
     if (d.getString("snoozed_until").slice(0, 10) > today) continue
@@ -171,6 +174,7 @@ function dueItems(app, today, userId) {
       currency: d.getString("currency"),
       visibility: d.getString("visibility"),
       owner: d.getString("owner"),
+      household: hh,
     })
   }
   return items
@@ -201,4 +205,4 @@ function ack(app, items) {
   return saved
 }
 
-module.exports = { TYPES, visibleFilter, sync, remove, resyncAll, dueItems, ack }
+module.exports = { TYPES, scope, sync, remove, resyncAll, dueItems, ack }

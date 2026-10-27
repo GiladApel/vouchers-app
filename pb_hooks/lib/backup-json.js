@@ -79,8 +79,22 @@ function exists(app, collection, id) {
   }
 }
 
-function userExists(app, id) {
-  return typeof id === "string" && ID.test(id) && exists(app, "users", id)
+function inHousehold(app, collection, id, householdId) {
+  try {
+    return app.findRecordById(collection, id).getString("household") === householdId
+  } catch (_) {
+    return false
+  }
+}
+
+// An imported owner is kept only when that user is in the importer's household.
+function userExists(app, id, householdId) {
+  if (typeof id !== "string" || !ID.test(id)) return false
+  try {
+    return app.findRecordById("users", id).getString("household") === householdId
+  } catch (_) {
+    return false
+  }
 }
 
 function importData(e) {
@@ -109,7 +123,7 @@ function importData(e) {
   })
   usage.forEach((u, i) => {
     const errs = validateUsage(u)
-    if (!errs.length && !voucherIds[u.voucher] && !exists(e.app, "vouchers", u.voucher)) errs.push("voucher not found")
+    if (!errs.length && !voucherIds[u.voucher] && !inHousehold(e.app, "vouchers", u.voucher, e.auth.getString("household"))) errs.push("voucher not found")
     if (errs.length) return errors.push(`voucher_usage[${i}]: ${errs.join(", ")}`)
     if (exists(e.app, "voucher_usage", u.id)) return skipped.voucher_usage++
     plan.voucher_usage.push(u)
@@ -143,6 +157,7 @@ function importData(e) {
   if (errors.length) return e.json(400, summary)
   if (dryRun) return e.json(200, summary)
 
+  const hh = e.auth.getString("household")
   e.app.runInTransaction((tx) => {
     const vc = tx.findCollectionByNameOrId("vouchers")
     for (const v of plan.vouchers) {
@@ -153,7 +168,8 @@ function importData(e) {
       }
       r.set("visibility", v.visibility || "shared")
       // Keep the original owner when that user still exists, otherwise the importing user owns it.
-      r.set("owner", userExists(tx, v.owner) ? v.owner : e.auth.id)
+      r.set("owner", userExists(tx, v.owner, hh) ? v.owner : e.auth.id)
+      r.set("household", hh)
       tx.save(r)
     }
     const uc = tx.findCollectionByNameOrId("voucher_usage")
@@ -173,7 +189,8 @@ function importData(e) {
         if (w[k] !== undefined && w[k] !== null) r.set(k, w[k])
       }
       r.set("visibility", w.visibility || "shared")
-      r.set("owner", userExists(tx, w.owner) ? w.owner : e.auth.id)
+      r.set("owner", userExists(tx, w.owner, hh) ? w.owner : e.auth.id)
+      r.set("household", hh)
       tx.save(r)
     }
     const sc = tx.findCollectionByNameOrId("subscriptions")
@@ -184,12 +201,13 @@ function importData(e) {
         if (x[k] !== undefined && x[k] !== null) r.set(k, x[k])
       }
       r.set("visibility", x.visibility || "shared")
-      r.set("owner", userExists(tx, x.owner) ? x.owner : e.auth.id)
+      r.set("owner", userExists(tx, x.owner, hh) ? x.owner : e.auth.id)
+      r.set("household", hh)
       tx.save(r)
     }
     for (const rule of plan.alert_rules) {
       try {
-        const r = tx.findFirstRecordByFilter("alert_rules", "kind = {:k}", { k: rule.kind })
+        const r = tx.findFirstRecordByFilter("alert_rules", "kind = {:k} && household = {:hh}", { k: rule.kind, hh })
         r.set("thresholds", rule.thresholds)
         r.set("enabled", rule.enabled)
         tx.save(r)

@@ -17,11 +17,23 @@ routerUse((e) => {
   return e.next()
 })
 
+// ---------- Households ----------
+
+// A user created without a household (scripts, admin UI, tests) gets a new one of their own, with default alert rules.
+onRecordCreate((e) => {
+  require(`${__hooks}/lib/households.js`).ensureHousehold(e.app, e.record)
+  e.record.set("notify_email", true)
+  return e.next()
+}, "users")
+
 // ---------- Ownership + deadlines sync (one block per item collection) ----------
 
 onRecordCreateRequest((e) => {
   // Owner always comes from the session; a superuser (admin UI, tests) may set it explicitly.
-  if (e.auth && e.auth.collection().name === "users") e.record.set("owner", e.auth.id)
+  if (e.auth && e.auth.collection().name === "users") {
+    e.record.set("owner", e.auth.id)
+    e.record.set("household", e.auth.getString("household"))
+  }
   if (!["shared", "private"].includes(e.record.getString("visibility"))) e.record.set("visibility", "shared")
   return e.next()
 }, "vouchers")
@@ -49,7 +61,10 @@ onRecordAfterDeleteSuccess((e) => {
 
 onRecordCreateRequest((e) => {
   // Owner always comes from the session; a superuser (admin UI, tests) may set it explicitly.
-  if (e.auth && e.auth.collection().name === "users") e.record.set("owner", e.auth.id)
+  if (e.auth && e.auth.collection().name === "users") {
+    e.record.set("owner", e.auth.id)
+    e.record.set("household", e.auth.getString("household"))
+  }
   if (!["shared", "private"].includes(e.record.getString("visibility"))) e.record.set("visibility", "shared")
   return e.next()
 }, "warranties")
@@ -79,7 +94,10 @@ onRecordAfterDeleteSuccess((e) => {
 
 onRecordCreateRequest((e) => {
   // Owner always comes from the session; a superuser (admin UI, tests) may set it explicitly.
-  if (e.auth && e.auth.collection().name === "users") e.record.set("owner", e.auth.id)
+  if (e.auth && e.auth.collection().name === "users") {
+    e.record.set("owner", e.auth.id)
+    e.record.set("household", e.auth.getString("household"))
+  }
   if (!["shared", "private"].includes(e.record.getString("visibility"))) e.record.set("visibility", "shared")
   return e.next()
 }, "subscriptions")
@@ -134,7 +152,10 @@ routerAdd("POST", "/api/internal/subscriptions/roll", (e) => {
 
 onRecordCreateRequest((e) => {
   // Owner always comes from the session; a superuser (admin UI, tests) may set it explicitly.
-  if (e.auth && e.auth.collection().name === "users") e.record.set("owner", e.auth.id)
+  if (e.auth && e.auth.collection().name === "users") {
+    e.record.set("owner", e.auth.id)
+    e.record.set("household", e.auth.getString("household"))
+  }
   if (!["shared", "private"].includes(e.record.getString("visibility"))) e.record.set("visibility", "shared")
   return e.next()
 }, "documents")
@@ -190,8 +211,8 @@ routerAdd("GET", "/api/internal/alerts/due", (e) => {
 
   const q = e.requestInfo().query
   const today = /^\d{4}-\d{2}-\d{2}$/.test(q.today || "") ? q.today : new DateTime().string().slice(0, 10)
-  // `user` is reserved for per-owner digests once private items exist; ignored by visibleFilter today.
-  const items = require(`${__hooks}/lib/deadlines.js`).dueItems(e.app, today, q.user || null)
+  // `household` limits the run to one household; per-user digests replace this in M4.
+  const items = require(`${__hooks}/lib/deadlines.js`).dueItems(e.app, today, q.household || "")
   return e.json(200, { items })
 })
 
@@ -232,6 +253,8 @@ routerAdd("GET", "/api/internal/stats", (e) => {
     warranties: count("warranties"),
     subscriptions: count("subscriptions"),
     documents: count("documents"),
+    households: count("households"),
+    users: count("users"),
     deadlines: count("deadlines"),
     deadlines_open: count("deadlines", $dbx.hashExp({ status: "open" })),
     alert_log: count("alert_log"),
@@ -246,8 +269,8 @@ routerAdd("GET", "/api/home", (e) => {
   const q = e.requestInfo().query
   const today = /^\d{4}-\d{2}-\d{2}$/.test(q.today || "") ? q.today : new DateTime().string().slice(0, 10)
   const days = Math.max(1, Math.min(365, parseInt(q.days || "60", 10) || 60))
-  const deps = { visibleFilter: require(`${__hooks}/lib/deadlines.js`).visibleFilter, subs: require(`${__hooks}/lib/subs.js`) }
-  return e.json(200, require(`${__hooks}/lib/home.js`).build(e.app, deps, e.auth.id, today, days))
+  const deps = { scope: require(`${__hooks}/lib/deadlines.js`).scope, subs: require(`${__hooks}/lib/subs.js`) }
+  return e.json(200, require(`${__hooks}/lib/home.js`).build(e.app, deps, e.auth, today, days))
 }, $apis.requireAuth("users"))
 
 // Hide a deadline from the home screen and the email until a date, or for good for its current due date.
@@ -257,7 +280,7 @@ routerAdd("POST", "/api/deadlines/{id}/snooze", (e) => {
   const q = e.requestInfo().query
   const today = /^\d{4}-\d{2}-\d{2}$/.test(q.today || "") ? q.today : new DateTime().string().slice(0, 10)
   try {
-    return e.json(200, { deadline: require(`${__hooks}/lib/home.js`).snooze(e.app, e.request.pathValue("id"), today, days) })
+    return e.json(200, { deadline: require(`${__hooks}/lib/home.js`).snooze(e.app, e.request.pathValue("id"), today, days, e.auth.getString("household")) })
   } catch (_) {
     throw new NotFoundError("not found")
   }
@@ -265,7 +288,7 @@ routerAdd("POST", "/api/deadlines/{id}/snooze", (e) => {
 
 routerAdd("POST", "/api/deadlines/{id}/dismiss", (e) => {
   try {
-    return e.json(200, { deadline: require(`${__hooks}/lib/home.js`).dismiss(e.app, e.request.pathValue("id")) })
+    return e.json(200, { deadline: require(`${__hooks}/lib/home.js`).dismiss(e.app, e.request.pathValue("id"), e.auth.getString("household")) })
   } catch (_) {
     throw new NotFoundError("not found")
   }
@@ -274,10 +297,9 @@ routerAdd("POST", "/api/deadlines/{id}/dismiss", (e) => {
 // ---------- Export / import (JSON backup without images) ----------
 
 routerAdd("GET", "/api/export", (e) => {
-  const { visibleFilter } = require(`${__hooks}/lib/deadlines.js`)
-  // TODO(privacy): visibleFilter(e.auth.id) limits vouchers to shared + own once private items are enabled.
-  const filter = "id != ''" + visibleFilter(e.auth.id)
-  const vouchers = e.app.findRecordsByFilter("vouchers", filter, "created", 100000, 0, { viewer: e.auth.id })
+  const sc = require(`${__hooks}/lib/deadlines.js`).scope(e.auth)
+  const rows = (c) => e.app.findRecordsByFilter(c, "id != ''" + sc.filter, "created", 100000, 0, sc.params)
+  const vouchers = rows("vouchers")
   const ids = {}
   for (const v of vouchers) ids[v.id] = true
   const usage = e.app.findAllRecords("voucher_usage").filter((u) => ids[u.getString("voucher")])
@@ -286,11 +308,11 @@ routerAdd("GET", "/api/export", (e) => {
     exported_at: new DateTime().string(),
     vouchers,
     voucher_usage: usage,
-    warranties: e.app.findRecordsByFilter("warranties", filter, "created", 100000, 0, { viewer: e.auth.id }),
-    subscriptions: e.app.findRecordsByFilter("subscriptions", filter, "created", 100000, 0, { viewer: e.auth.id }),
+    warranties: rows("warranties"),
+    subscriptions: rows("subscriptions"),
     // Metadata only: the files themselves are in the server backup, not in this JSON, so import doesn't restore documents.
-    documents: e.app.findRecordsByFilter("documents", filter, "created", 100000, 0, { viewer: e.auth.id }).map((d) => { d.set("file", ""); return d }),
-    alert_rules: e.app.findAllRecords("alert_rules"),
+    documents: rows("documents").map((d) => { d.set("file", ""); return d }),
+    alert_rules: e.app.findRecordsByFilter("alert_rules", "household = {:hh}", "", 100, 0, { hh: e.auth.getString("household") }),
   })
 }, $apis.requireAuth("users"))
 
@@ -341,6 +363,7 @@ routerAdd("POST", "/api/vouchers/{id}/balance", (e) => {
   } catch (_) {
     throw new NotFoundError("השובר לא נמצא")
   }
+  if (voucher.getString("household") !== e.auth.getString("household")) throw new NotFoundError("השובר לא נמצא")
 
   const before = voucher.getFloat("balance")
   let after, delta

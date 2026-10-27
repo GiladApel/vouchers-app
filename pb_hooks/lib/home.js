@@ -8,13 +8,14 @@ const OVERDUE_GRACE_DAYS = 7 // how long a passed document expiry stays on the s
 const dayStr = (iso, n) => new Date(Date.parse(iso) + n * 864e5).toISOString().slice(0, 10)
 const round2 = (n) => Math.round(n * 100) / 100
 
-// deps: { visibleFilter, subs }. Everything is shared today; visibleFilter is where privacy plugs in later.
-function build(app, deps, userId, today, days) {
-  const { visibleFilter, subs } = deps
-  const params = { viewer: userId || "", from: dayStr(today, -OVERDUE_GRACE_DAYS) + " 00:00:00.000Z", to: dayStr(today, days) + " 23:59:59.999Z" }
+// deps: { scope, subs }; `user` is the session user record. scope() limits everything to the user's household.
+function build(app, deps, user, today, days) {
+  const { subs } = deps
+  const sc = deps.scope(user)
+  const params = { ...sc.params, from: dayStr(today, -OVERDUE_GRACE_DAYS) + " 00:00:00.000Z", to: dayStr(today, days) + " 23:59:59.999Z" }
 
   const attention = []
-  for (const d of app.findRecordsByFilter("deadlines", "status = 'open' && due_date >= {:from} && due_date <= {:to}" + visibleFilter(userId), "due_date", 1000, 0, params)) {
+  for (const d of app.findRecordsByFilter("deadlines", "status = 'open' && due_date >= {:from} && due_date <= {:to}" + sc.filter, "due_date", 1000, 0, params)) {
     const type = d.getString("item_type")
     if (!HOME_TYPES.includes(type)) continue
     const due = d.getString("due_date").slice(0, 10)
@@ -40,12 +41,12 @@ function build(app, deps, userId, today, days) {
   attention.sort((a, b) => (a.days_left < 0) !== (b.days_left < 0) ? (a.days_left < 0 ? -1 : 1) : a.days_left < 0 ? a.days_left - b.days_left : b.score - a.score || a.days_left - b.days_left)
 
   const voucherBalance = {}
-  for (const v of app.findRecordsByFilter("vouchers", "marked_used = false && balance > 0 && (expires_at = '' || expires_at >= {:now})" + visibleFilter(userId), "", 10000, 0, { viewer: userId || "", now: today + " 00:00:00.000Z" })) {
+  for (const v of app.findRecordsByFilter("vouchers", "marked_used = false && balance > 0 && (expires_at = '' || expires_at >= {:now})" + sc.filter, "", 10000, 0, { ...sc.params, now: today + " 00:00:00.000Z" })) {
     const c = v.getString("currency") || "ILS"
     voucherBalance[c] = round2((voucherBalance[c] || 0) + v.getFloat("balance"))
   }
 
-  const subList = app.findRecordsByFilter("subscriptions", "id != ''" + visibleFilter(userId), "", 10000, 0, { viewer: userId || "" }).map((r) => ({
+  const subList = app.findRecordsByFilter("subscriptions", "id != ''" + sc.filter, "", 10000, 0, sc.params).map((r) => ({
     id: r.id, service: r.getString("service"), service_key: r.getString("service_key"), amount: r.getFloat("amount"),
     currency: r.getString("currency") || "ILS", cycle: r.getString("cycle"), status: r.getString("status"),
     payment_hint: r.getString("payment_hint"), last_seen: r.getString("last_seen").slice(0, 10), created: r.getString("created").slice(0, 10),
@@ -72,16 +73,18 @@ function build(app, deps, userId, today, days) {
 }
 
 // Hides one deadline until `until` (YYYY-MM-DD).
-function snooze(app, id, today, nDays) {
+function snooze(app, id, today, nDays, householdId) {
   const d = app.findRecordById("deadlines", id)
+  if (d.getString("household") !== householdId) throw new Error("not in this household")
   d.set("snoozed_until", dayStr(today, nDays) + " 00:00:00.000Z")
   app.save(d)
   return d
 }
 
 // Dismisses the current due date only; a renewed (later) due date alerts and shows again.
-function dismiss(app, id) {
+function dismiss(app, id, householdId) {
   const d = app.findRecordById("deadlines", id)
+  if (d.getString("household") !== householdId) throw new Error("not in this household")
   d.set("dismissed_due", d.getString("due_date"))
   app.save(d)
   return d
