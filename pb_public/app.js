@@ -18,6 +18,7 @@ function App() {
     api.refreshAuth().then(setAuthed)
     return api.pb.authStore.onChange(() => setAuthed(api.pb.authStore.isValid))
   }, [])
+  useEffect(() => { if (authed) api.loadMe() }, [authed])
   const { parts, query } = useRoute()
   const nav = authed && parts[0] !== "add" && parts[2] !== "register" && parts[1] !== "register"
   return html`${authed ? screenFor(parts, query) : html`<${Login} />`}${nav && html`<${BottomNav} parts=${parts} />`}<${Toasts} />`

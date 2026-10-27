@@ -58,10 +58,17 @@ const TYPES = {
   },
 }
 
-// Which rows a user may see, as a filter suffix plus its params. Household scope today.
-// TODO(privacy, M2): also require ` && (visibility = 'shared' || owner = {:me})` and pass me: user.id.
+// Which rows a user may see, as a filter suffix plus its params: their household's shared items and their own private ones.
 function scope(user) {
-  return { filter: " && household = {:hh}", params: { hh: user ? user.getString("household") : "" } }
+  return {
+    filter: " && household = {:hh} && (visibility = 'shared' || owner = {:me})",
+    params: { hh: user ? user.getString("household") : "", me: user ? user.id : "" },
+  }
+}
+
+// Can this user see this record (deadline or item)? Same rule as scope(), for routes that load one record by id.
+function canSee(user, rec) {
+  return rec.getString("household") === user.getString("household") && (rec.getString("visibility") === "shared" || rec.getString("owner") === user.id)
 }
 
 function find(app, type, id, kind) {
@@ -146,6 +153,14 @@ function dueItems(app, today, householdId) {
   const list = app.findRecordsByFilter("deadlines", "status = 'open' && due_date >= {:today}" + (householdId ? " && household = {:hh}" : ""),
     "due_date", 2000, 0, { today: today + " 00:00:00.000Z", hh: householdId || "" })
   for (const d of list) {
+    // Until per-user digests (M4) the single email goes to Gilad: private items are only included when an admin owns them.
+    if (d.getString("visibility") === "private") {
+      try {
+        if (!app.findRecordById("users", d.getString("owner")).getBool("is_admin")) continue
+      } catch (_) {
+        continue
+      }
+    }
     const hh = d.getString("household")
     if (!rulesCache[hh]) rulesCache[hh] = rulesByKind(app, hh)
     const rule = rulesCache[hh][d.getString("kind")]
@@ -205,4 +220,4 @@ function ack(app, items) {
   return saved
 }
 
-module.exports = { TYPES, scope, sync, remove, resyncAll, dueItems, ack }
+module.exports = { TYPES, scope, canSee, sync, remove, resyncAll, dueItems, ack }

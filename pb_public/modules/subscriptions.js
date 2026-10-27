@@ -4,6 +4,7 @@ import htm from "../vendor/htm.mjs"
 import * as api from "../core/api.js"
 import { Icon, Avatar, toast, storeColor } from "../core/ui.js"
 import { go } from "../core/router.js"
+import { getMe, VISIBILITY } from "../core/me.js"
 import { ItemForm } from "../components/ItemForm.js"
 import { money, fmtDate, daysLeft, dateOnly, toPbDate, parseAmount, todayISO } from "../core/util.js"
 import { CYCLES, CYCLE_LABEL, monthlyCost, totals, flags, normalizeKey } from "../core/subs-logic.js"
@@ -33,11 +34,12 @@ const FIELDS = [
   { key: "category", label: "קטגוריה", type: "select", options: CATEGORIES, row: "kind" },
   { key: "payment_hint", label: "אמצעי תשלום (למשל כרטיס 1234)" },
   { key: "notes", label: "הערות", type: "textarea" },
+  { key: "visibility", label: "נראות", type: "select", options: VISIBILITY, multiOnly: true },
 ]
 
 const EMPTY = {
   service: "", amount: "", currency: "ILS", cycle: "monthly", next_billing: "", status: "active", category: "other",
-  payment_hint: "", notes: "", last_seen: "",
+  payment_hint: "", notes: "", last_seen: "", visibility: "shared",
 }
 
 const pick = (value, allowed, fallback) => (allowed.some(([k]) => k === value) ? value : fallback)
@@ -56,6 +58,7 @@ function toForm(s) {
     category: pick(s.category, CATEGORIES, "other"),
     payment_hint: s.payment_hint || "",
     notes: s.notes || "",
+    visibility: s.visibility === "private" ? "private" : "shared",
     last_seen: date(s.last_charge) || date(s.last_seen) || todayISO(),
   }
 }
@@ -71,6 +74,7 @@ function fromForm(f, ctx) {
     category: f.category,
     payment_hint: f.payment_hint.trim(),
     notes: f.notes.trim(),
+    visibility: f.visibility,
   }
   if (f.last_seen) out.last_seen = toPbDate(f.last_seen)
   if (ctx?.source) out.source = ctx.source
@@ -239,7 +243,7 @@ function SubCard({ s, flagged }) {
         : html`<span class="pill used">${s.status === "paused" ? "מושהה" : "מבוטל"}</span>`}
       ${s.next_billing && html`<span>${fmtDate(s.next_billing)}</span>`}
     </div>
-    <div class="meta side">${flagged && html`<span class="pill warn">לבדוק</span>`}</div>
+    <div class="meta side">${s.visibility === "private" && html`<span class="pill">🔒 פרטי</span>`}${flagged && html`<span class="pill warn">לבדוק</span>`}</div>
   </a>`
 }
 
@@ -274,6 +278,7 @@ function Detail({ id }) {
     ev.preventDefault()
     setError("")
     const data = fromForm(form)
+    if (s.owner !== getMe()?.id) delete data.visibility // only the owner may change it
     if (!data.service) return setError("חסר שירות")
     const problem = validate(data)
     if (problem) return setError(problem)
@@ -301,7 +306,7 @@ function Detail({ id }) {
     return html`<main key="edit">
       <header class="top"><button class="ghost" onClick=${() => setEditing(false)}>ביטול</button><h2>עריכה</h2><span style="width:48px"></span></header>
       <form onSubmit=${saveEdit}>
-        <${ItemForm} fields=${FIELDS} value=${form} onChange=${setForm} />
+        <${ItemForm} fields=${FIELDS} value=${form} onChange=${setForm} hide=${s.owner === getMe()?.id ? [] : ["visibility"]} />
         ${error && html`<p class="error">${error}</p>`}
         <div class="actions"><button class="primary"><${Icon} name="check" size=${18} />שמירה</button></div>
       </form>

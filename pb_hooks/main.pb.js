@@ -263,6 +263,20 @@ routerAdd("GET", "/api/internal/stats", (e) => {
   })
 })
 
+// ---------- Who am I ----------
+
+routerAdd("GET", "/api/me", (e) => {
+  const hh = e.auth.getString("household")
+  const members = e.app.findRecordsByFilter("users", "household = {:hh}", "created", 100, 0, { hh }).map((u) => ({ id: u.id, email: u.getString("email") }))
+  return e.json(200, {
+    id: e.auth.id,
+    email: e.auth.getString("email"),
+    is_admin: e.auth.getBool("is_admin"),
+    notify_email: e.auth.getBool("notify_email"),
+    household: { id: hh, members },
+  })
+}, $apis.requireAuth("users"))
+
 // ---------- Home screen ----------
 
 routerAdd("GET", "/api/home", (e) => {
@@ -280,7 +294,7 @@ routerAdd("POST", "/api/deadlines/{id}/snooze", (e) => {
   const q = e.requestInfo().query
   const today = /^\d{4}-\d{2}-\d{2}$/.test(q.today || "") ? q.today : new DateTime().string().slice(0, 10)
   try {
-    return e.json(200, { deadline: require(`${__hooks}/lib/home.js`).snooze(e.app, e.request.pathValue("id"), today, days, e.auth.getString("household")) })
+    return e.json(200, { deadline: require(`${__hooks}/lib/home.js`).snooze(e.app, e.request.pathValue("id"), today, days, e.auth, require(`${__hooks}/lib/deadlines.js`).canSee) })
   } catch (_) {
     throw new NotFoundError("not found")
   }
@@ -288,7 +302,7 @@ routerAdd("POST", "/api/deadlines/{id}/snooze", (e) => {
 
 routerAdd("POST", "/api/deadlines/{id}/dismiss", (e) => {
   try {
-    return e.json(200, { deadline: require(`${__hooks}/lib/home.js`).dismiss(e.app, e.request.pathValue("id"), e.auth.getString("household")) })
+    return e.json(200, { deadline: require(`${__hooks}/lib/home.js`).dismiss(e.app, e.request.pathValue("id"), e.auth, require(`${__hooks}/lib/deadlines.js`).canSee) })
   } catch (_) {
     throw new NotFoundError("not found")
   }
@@ -363,7 +377,7 @@ routerAdd("POST", "/api/vouchers/{id}/balance", (e) => {
   } catch (_) {
     throw new NotFoundError("השובר לא נמצא")
   }
-  if (voucher.getString("household") !== e.auth.getString("household")) throw new NotFoundError("השובר לא נמצא")
+  if (!require(`${__hooks}/lib/deadlines.js`).canSee(e.auth, voucher)) throw new NotFoundError("השובר לא נמצא")
 
   const before = voucher.getFloat("balance")
   let after, delta

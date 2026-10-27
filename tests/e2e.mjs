@@ -47,7 +47,8 @@ const text = () => page.evaluate(() => document.body.innerText)
 const shot = (n) => page.screenshot({ path: `${out}/${n}.png` })
 const clickText = async (sel, t) => {
   const handles = await page.$$(sel)
-  for (const h of handles) if ((await h.evaluate((e) => e.textContent)).includes(t)) return h.click()
+  // DOM click, not a mouse click at the element's position: the fixed bottom nav can sit over a button scrolled to the viewport edge.
+  for (const h of handles) if ((await h.evaluate((e) => e.textContent)).includes(t)) return h.evaluate((e) => e.click())
   throw new Error(`no ${sel} with "${t}"`)
 }
 
@@ -290,6 +291,31 @@ check("auto-detect picker never offers documents", !(await page.$$eval(".type-pi
 await page.goto(`${B}/#/m/vouchers/${ids[1]}`, { waitUntil: "networkidle0" })
 await page.waitForSelector(".big-amount")
 check("new detail route works", (await text()).includes("שופרסל"))
+
+// --- M2: the private/shared control appears once the household has two members
+const adminToken = (await (await fetch(`${B}/api/collections/_superusers/auth-with-password`, {
+  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ identity: "admin@test.local", password: process.env.PB_ADMIN_PASSWORD || "TestPassw0rd!x" }),
+})).json()).token
+const meRow = (await (await fetch(`${B}/api/collections/users/records?filter=${encodeURIComponent(`email="${USER.email}"`)}`, { headers: { Authorization: adminToken } })).json()).items[0]
+const spouse = { email: "spouse@test.local", password: "SpousePassw0rd!x" }
+await fetch(`${B}/api/collections/users/records`, { method: "POST", headers: { "content-type": "application/json", Authorization: adminToken }, body: JSON.stringify({ email: spouse.email, password: spouse.password, passwordConfirm: spouse.password, household: meRow.household }) })
+const mine = (await api("POST", "/api/collections/vouchers/records", { store: "וויזיביליטי", currency: "ILS", amount: 20, balance: 20, expires_at: d(40) })).id
+await page.goto(`${B}/#/m/vouchers/${mine}`, { waitUntil: "networkidle0" })
+await page.waitForFunction(() => document.querySelector(".hero .store")?.textContent === "וויזיביליטי")
+await clickText("button", "עריכה")
+await page.waitForSelector(".form")
+await page.waitForFunction(() => document.body.innerText.includes("נראות"), { timeout: 5000 }).catch(() => {})
+check("visibility control shows up in the form (two members in the household)", (await text()).includes("נראות") && (await text()).includes("פרטי, רק אני"))
+const visSelect = await page.evaluateHandle(() => [...document.querySelectorAll(".form label")].find((l) => l.textContent.includes("נראות")).querySelector("select"))
+await visSelect.select("private")
+await clickText("button.primary", "שמירה")
+await page.waitForSelector(".hero")
+const spouseToken = (await (await fetch(`${B}/api/collections/users/auth-with-password`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ identity: spouse.email, password: spouse.password }) })).json()).token
+const asSpouse = (await (await fetch(`${B}/api/collections/vouchers/records/${mine}`, { headers: { Authorization: spouseToken } })).json())
+check("a private voucher is hidden from the other household member", asSpouse.status === 404 || asSpouse.code === 404, JSON.stringify(asSpouse))
+await page.goto(`${B}/#/m/vouchers`, { waitUntil: "networkidle0" })
+await page.waitForSelector(".list li")
+check("the private voucher shows a lock badge for its owner", (await text()).includes("🔒 פרטי"))
 
 await page.goto(`${B}/#/`, { waitUntil: "networkidle0" })
 await page.waitForSelector(".stats")

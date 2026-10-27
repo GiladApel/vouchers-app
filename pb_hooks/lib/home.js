@@ -73,18 +73,18 @@ function build(app, deps, user, today, days) {
 }
 
 // Hides one deadline until `until` (YYYY-MM-DD).
-function snooze(app, id, today, nDays, householdId) {
+function snooze(app, id, today, nDays, user, canSee) {
   const d = app.findRecordById("deadlines", id)
-  if (d.getString("household") !== householdId) throw new Error("not in this household")
+  if (!canSee(user, d)) throw new Error("not visible")
   d.set("snoozed_until", dayStr(today, nDays) + " 00:00:00.000Z")
   app.save(d)
   return d
 }
 
 // Dismisses the current due date only; a renewed (later) due date alerts and shows again.
-function dismiss(app, id, householdId) {
+function dismiss(app, id, user, canSee) {
   const d = app.findRecordById("deadlines", id)
-  if (d.getString("household") !== householdId) throw new Error("not in this household")
+  if (!canSee(user, d)) throw new Error("not visible")
   d.set("dismissed_due", d.getString("due_date"))
   app.save(d)
   return d

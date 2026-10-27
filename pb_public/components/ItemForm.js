@@ -1,5 +1,8 @@
 import { h } from "../vendor/preact.mjs"
 import htm from "../vendor/htm.mjs"
+import { useEffect } from "../vendor/hooks.mjs"
+import * as api from "../core/api.js"
+import { useMe, memberCount } from "../core/me.js"
 
 const html = htm.bind(h)
 
@@ -7,7 +10,10 @@ const html = htm.bind(h)
 // `hide`: field keys to leave out (e.g. balance when editing a voucher). `extras`: { afterKey: (value) => vnode }.
 export function ItemForm({ fields, value, onChange, low = [], hide = [], extras = {} }) {
   const set = (k) => (e) => onChange({ ...value, [k]: e.target.value })
-  const visible = fields.filter((f) => !hide.includes(f.key))
+  const members = memberCount(useMe())
+  useEffect(() => { api.loadMe() }, []) // a member may have joined since sign-in
+  // `multiOnly` fields (private/shared) only make sense when the household has more than one member.
+  const visible = fields.filter((f) => !hide.includes(f.key) && !(f.multiOnly && members < 2))
 
   const control = (f) => {
     const cls = low.includes(f.key) ? "low" : ""

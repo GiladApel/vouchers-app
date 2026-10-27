@@ -1,4 +1,5 @@
 import PocketBase from "../vendor/pocketbase.mjs"
+import { setMe } from "./me.js"
 
 export const pb = new PocketBase("/")
 pb.autoCancellation(false)
@@ -6,7 +7,8 @@ pb.autoCancellation(false)
 const users = () => pb.collection("users")
 
 export const login = (email, password) => users().authWithPassword(email, password)
-export const logout = () => pb.authStore.clear()
+export const logout = () => { pb.authStore.clear(); setMe(null) }
+export const loadMe = () => pb.send("/api/me", { method: "GET" }).then(setMe).catch(() => {})
 
 // Keeps the stored token when offline; drops it only when the server rejects it.
 export async function refreshAuth() {

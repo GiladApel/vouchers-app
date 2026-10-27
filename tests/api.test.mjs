@@ -237,8 +237,8 @@ check("user B sees user A's deadline", (await deadlinesOf(ownId, tokenB)).length
 const expB = await call("GET", "/api/export", { token: tokenB })
 check("user B's export includes user A's voucher", expB.s === 200 && expB.j.vouchers.some((v) => v.id === ownId))
 
-// --- future privacy (run with PRIVACY_TESTS=1 after switching the rules in CLAUDE.md)
-if (process.env.PRIVACY_TESTS === "1") {
+// --- private items (visibility rule is on since M2)
+{
   const priv = (await call("POST", "/api/collections/vouchers/records", {
     token, body: { store: "private-a", currency: "ILS", balance: 10, visibility: "private", expires_at: plus(2) },
   })).j
@@ -252,8 +252,6 @@ if (process.env.PRIVACY_TESTS === "1") {
   if (home.s === 200 && home.j && typeof home.j === "object") check("privacy: not on B's home screen", !JSON.stringify(home.j).includes(priv.id))
   check("privacy: A still sees own private voucher", (await call("GET", `/api/collections/vouchers/records/${priv.id}`, { token })).s === 200)
   await call("DELETE", `/api/collections/vouchers/records/${priv.id}`, { token })
-} else {
-  console.log("SKIP privacy tests (set PRIVACY_TESTS=1 once the visibility rule is enabled)")
 }
 
 // --- export / import
@@ -377,7 +375,7 @@ const wrs = await internal("POST", "/api/internal/deadlines/resync")
 const wstats2 = (await internal("GET", "/api/internal/stats")).j
 check("resync with warranties is a no-op", wrs.j.orphans === 0 && wstats.deadlines === wstats2.deadlines && wstats.warranties === wstats2.warranties && wstats.warranties >= 7, JSON.stringify([wrs.j, wstats, wstats2]))
 
-if (process.env.PRIVACY_TESTS === "1") {
+{
   const pw = await mkw("private-w", { visibility: "private", warranty_end: plus(5) })
   check("privacy: B can't view A's private warranty", (await call("GET", `${WCOL}/${pw.id}`, { token: tokenB })).s === 404)
   check("privacy: B can't see its deadlines", (await deadlinesOf(pw.id, tokenB)).length === 0)
@@ -724,6 +722,65 @@ for (const [col, id] of colls) await call("DELETE", `/api/collections/${col}/rec
 await call("DELETE", "/api/collections/vouchers/records/iiiiiiiiiiiiiii", { token: tokenC })
 await call("DELETE", `/api/collections/vouchers/records/${aVoucher.id}`, { token })
 check("household: stats count households and users", (await internal("GET", "/api/internal/stats")).j.households >= 2)
+
+// ===================== Multi-user M2: private items inside a household =====================
+// A and B are in the same household. A's private items must be invisible to B everywhere.
+const pvVoucher = (await call("POST", "/api/collections/vouchers/records", { token, body: { store: "P-voucher", currency: "ILS", amount: 40, balance: 40, expires_at: plus(4), visibility: "private" } })).j
+const pvSub = await mks("P-sub", { visibility: "private", cycle: "yearly", next_billing: plus(5) })
+const pvDoc = (await mkd("P-doc", { visibility: "private", expiry_date: plus(6) })).j
+const pvWarr = await mkw("P-warranty", { visibility: "private", warranty_end: plus(7) })
+const pvShared = (await call("POST", "/api/collections/vouchers/records", { token, body: { store: "S-voucher", currency: "ILS", amount: 40, balance: 40, expires_at: plus(4) } })).j
+const pvAll = [["vouchers", pvVoucher.id], ["subscriptions", pvSub.id], ["documents", pvDoc.id], ["warranties", pvWarr.id]]
+check("private: items created with visibility private", [pvVoucher, pvSub, pvDoc, pvWarr].every((r) => r.visibility === "private" && r.owner === userA))
+for (const [col, id] of pvAll) {
+  const lstB = (await call("GET", `/api/collections/${col}/records?perPage=500`, { token: tokenB })).j.items || []
+  check(`private: B can't list A's private ${col}`, !lstB.some((r) => r.id === id))
+  check(`private: B can't view A's private ${col}`, (await call("GET", `/api/collections/${col}/records/${id}`, { token: tokenB })).s === 404)
+  check(`private: B can't update A's private ${col}`, (await call("PATCH", `/api/collections/${col}/records/${id}`, { token: tokenB, body: { notes: "x" } })).s === 404)
+  check(`private: B can't delete A's private ${col}`, (await call("DELETE", `/api/collections/${col}/records/${id}`, { token: tokenB })).s === 404)
+  check(`private: A still sees its private ${col}`, (await call("GET", `/api/collections/${col}/records/${id}`, { token })).s === 200)
+  check(`private: B can't see its deadlines (${col})`, (await deadlinesOf(id, tokenB)).length === 0 && (await deadlinesOf(id)).length >= 1)
+}
+const bFileToken = (await call("POST", "/api/files/token", { token: tokenB })).j.token
+check("private: B can't download A's private document file", (await fetch(B + `/api/files/documents/${pvDoc.id}/${pvDoc.file}?token=${bFileToken}`)).status === 404)
+check("private: A can download its private document file", (await fetch(B + `/api/files/documents/${pvDoc.id}/${pvDoc.file}?token=${(await call("POST", "/api/files/token", { token })).j.token}`)).status === 200)
+check("private: B can't change A's private voucher balance", (await call("POST", `/api/vouchers/${pvVoucher.id}/balance`, { token: tokenB, body: { mode: "use", amount: 1 } })).s === 404)
+await call("POST", `/api/vouchers/${pvVoucher.id}/balance`, { token, body: { mode: "use", amount: 1 } })
+check("private: B can't read the usage rows of A's private voucher", ((await call("GET", "/api/collections/voucher_usage/records?perPage=500", { token: tokenB })).j.items || []).every((u) => u.voucher !== pvVoucher.id))
+check("private: A reads them", ((await call("GET", "/api/collections/voucher_usage/records?perPage=500", { token })).j.items || []).some((u) => u.voucher === pvVoucher.id))
+
+const homeB = (await call("GET", "/api/home", { token: tokenB })).j
+const homeA2 = (await call("GET", "/api/home", { token })).j
+check("private: not on B's home screen, in totals or in flags", !JSON.stringify(homeB).includes("P-") && JSON.stringify(homeA2.attention.map((a) => a.title)).includes("P-voucher") && JSON.stringify(homeA2.attention.map((a) => a.title)).includes("P-doc"), JSON.stringify([homeB.attention.map((a) => a.title), homeA2.attention.map((a) => a.title)]))
+check("private: B's voucher total excludes it and A's includes it", homeA2.totals.voucher_balance.ILS - homeB.totals.voucher_balance.ILS === 39, JSON.stringify([homeA2.totals, homeB.totals]))
+const expBJson = JSON.stringify((await call("GET", "/api/export", { token: tokenB })).j)
+check("private: not in B's export, but in A's", !expBJson.includes("P-voucher") && !expBJson.includes("P-sub") && !expBJson.includes("P-doc") && !expBJson.includes("P-warranty") && JSON.stringify((await call("GET", "/api/export", { token })).j).includes("P-voucher"))
+const aDl = (await deadlinesOf(pvVoucher.id))[0]
+check("private: B can't snooze or dismiss A's private deadline", (await call("POST", `/api/deadlines/${aDl.id}/snooze`, { token: tokenB, body: { days: 7 } })).s === 404 && (await call("POST", `/api/deadlines/${aDl.id}/dismiss`, { token: tokenB })).s === 404)
+
+// the single daily email goes to Gilad (an admin) until per-user digests: private items only when an admin owns them
+const feed1 = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.map((i) => i.title)
+check("private: not in the shared email feed when the owner is not an admin", feed1.includes("S-voucher") && !feed1.includes("P-voucher") && !feed1.includes("P-sub") && !feed1.includes("P-doc"), JSON.stringify(feed1))
+await call("PATCH", `/api/collections/users/records/${userA}`, { token: admin, body: { is_admin: true } })
+const feed2 = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.map((i) => i.title)
+check("private: included in the feed when the owner is an admin", feed2.includes("P-voucher") && feed2.includes("P-doc"), JSON.stringify(feed2))
+await call("PATCH", `/api/collections/users/records/${userA}`, { token: admin, body: { is_admin: false } })
+
+// only the owner can change visibility
+check("visibility: B can edit other fields of a shared item", (await call("PATCH", `/api/collections/vouchers/records/${pvShared.id}`, { token: tokenB, body: { notes: "from B" } })).s === 200)
+check("visibility: B can't make A's shared item private", (await call("PATCH", `/api/collections/vouchers/records/${pvShared.id}`, { token: tokenB, body: { visibility: "private" } })).s >= 400 && (await call("GET", `/api/collections/vouchers/records/${pvShared.id}`, { token })).j.visibility === "shared")
+check("visibility: A can hide a shared item from B", (await call("PATCH", `/api/collections/vouchers/records/${pvShared.id}`, { token, body: { visibility: "private" } })).s === 200 && (await call("GET", `/api/collections/vouchers/records/${pvShared.id}`, { token: tokenB })).s === 404)
+check("visibility: A can share it again", (await call("PATCH", `/api/collections/vouchers/records/${pvShared.id}`, { token, body: { visibility: "shared" } })).s === 200 && (await call("GET", `/api/collections/vouchers/records/${pvShared.id}`, { token: tokenB })).s === 200)
+const bPrivate = (await call("POST", "/api/collections/vouchers/records", { token: tokenB, body: { store: "B-private", currency: "ILS", amount: 5, balance: 5, visibility: "private" } })).j
+check("private: B's private item is invisible to A", (await call("GET", `/api/collections/vouchers/records/${bPrivate.id}`, { token })).s === 404 && (await call("GET", `/api/collections/vouchers/records/${bPrivate.id}`, { token: tokenB })).s === 200)
+
+const meA = (await call("GET", "/api/me", { token })).j
+check("/api/me: id, admin flag and household members", meA.id === userA && meA.is_admin === false && meA.household.members.map((m) => m.id).sort().join() === [userA, userB].sort().join() && !JSON.stringify(meA).includes("password"), JSON.stringify(meA))
+check("/api/me: requires login", (await call("GET", "/api/me")).s === 401)
+check("/api/me: C sees only its own household", (await call("GET", "/api/me", { token: tokenC })).j.household.members.length === 1)
+
+for (const [col, id] of pvAll) await call("DELETE", `/api/collections/${col}/records/${id}`, { token })
+for (const id of [pvShared.id, bPrivate.id]) await call("DELETE", `/api/collections/vouchers/records/${id}`, { token })
 
 // --- headers + static
 const home = await fetch(B + "/")

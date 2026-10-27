@@ -4,6 +4,7 @@ import htm from "../vendor/htm.mjs"
 import * as api from "../core/api.js"
 import { Icon, Avatar, toast, storeColor } from "../core/ui.js"
 import { go } from "../core/router.js"
+import { getMe, VISIBILITY } from "../core/me.js"
 import { ItemForm } from "../components/ItemForm.js"
 import { fmtDate, daysLeft, dateOnly, toPbDate } from "../core/util.js"
 
@@ -27,9 +28,10 @@ const FIELDS = [
   { key: "expiry_date", label: "תוקף עד", row: "meta", attrs: { type: "date", dir: "ltr" } },
   { key: "issuer", label: "גורם מנפיק" },
   { key: "notes", label: "הערות", type: "textarea" },
+  { key: "visibility", label: "נראות", type: "select", options: VISIBILITY, multiOnly: true },
 ]
 
-const EMPTY = { title: "", doc_type: "other", issuer: "", expiry_date: "", notes: "" }
+const EMPTY = { title: "", doc_type: "other", issuer: "", expiry_date: "", notes: "", visibility: "shared" }
 
 const toForm = (d) => ({
   ...EMPTY,
@@ -38,6 +40,7 @@ const toForm = (d) => ({
   issuer: d.issuer || "",
   expiry_date: dateOnly(d.expiry_date),
   notes: d.notes || "",
+  visibility: d.visibility === "private" ? "private" : "shared",
 })
 
 const fromForm = (f) => ({
@@ -46,6 +49,7 @@ const fromForm = (f) => ({
   issuer: f.issuer.trim(),
   expiry_date: toPbDate(f.expiry_date),
   notes: f.notes.trim(),
+  visibility: f.visibility,
 })
 
 const fromFile = (file) => ({ title: (file?.name || "").replace(/\.[^.]+$/, "") })
@@ -174,7 +178,7 @@ function DocCard({ d }) {
         : html`<span>ללא תוקף</span>`}
       ${d.issuer && html`<span>${d.issuer}</span>`}
     </div>
-    <div class="meta side">${status === "archived" && html`<span class="pill used">בארכיון</span>`}</div>
+    <div class="meta side">${d.visibility === "private" && html`<span class="pill">🔒 פרטי</span>`}${status === "archived" && html`<span class="pill used">בארכיון</span>`}</div>
   </a>`
 }
 
@@ -201,7 +205,9 @@ function Detail({ id }) {
     setError("")
     if (!form.title.trim()) return setError("חסר שם")
     try {
-      setD(await api.updateItem(COLLECTION, id, fromForm(form)))
+      const data = fromForm(form)
+      if (d.owner !== getMe()?.id) delete data.visibility // only the owner may change it
+      setD(await api.updateItem(COLLECTION, id, data))
       setEditing(false)
       toast("נשמר")
     } catch (err) {
@@ -234,7 +240,7 @@ function Detail({ id }) {
     return html`<main key="edit">
       <header class="top"><button class="ghost" onClick=${() => setEditing(false)}>ביטול</button><h2>עריכה</h2><span style="width:48px"></span></header>
       <form onSubmit=${saveEdit}>
-        <${ItemForm} fields=${FIELDS} value=${form} onChange=${setForm} />
+        <${ItemForm} fields=${FIELDS} value=${form} onChange=${setForm} hide=${d.owner === getMe()?.id ? [] : ["visibility"]} />
         ${error && html`<p class="error">${error}</p>`}
         <div class="actions"><button class="primary"><${Icon} name="check" size=${18} />שמירה</button></div>
       </form>

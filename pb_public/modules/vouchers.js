@@ -5,6 +5,7 @@ import * as api from "../core/api.js"
 import { Barcode, barcodeValue, hasBarcode } from "../core/barcode.js"
 import { Icon, Avatar, toast, storeColor } from "../core/ui.js"
 import { go } from "../core/router.js"
+import { getMe, VISIBILITY } from "../core/me.js"
 import { ItemForm } from "../components/ItemForm.js"
 import {
   statusOf, isOpen, STATUS_LABEL, money, fmtDate, expiryShort, urgency, daysLeft, dateOnly, toPbDate, parseAmount, todayISO,
@@ -31,11 +32,12 @@ const FIELDS = [
   { key: "barcode_type", label: "סוג ברקוד", type: "select", options: BARCODES, row: "barcode" },
   { key: "barcode_value", label: "ערך ברקוד (אם שונה מהקוד)", row: "barcode", attrs: { dir: "ltr", autocomplete: "off" } },
   { key: "notes", label: "הערות", type: "textarea" },
+  { key: "visibility", label: "נראות", type: "select", options: VISIBILITY, multiOnly: true },
 ]
 
 const EMPTY = {
   store: "", amount: "", balance: "", currency: "ILS", expires_at: "", code: "", pin: "",
-  barcode_type: "none", barcode_value: "", notes: "",
+  barcode_type: "none", barcode_value: "", notes: "", visibility: "shared",
 }
 
 function toForm(v) {
@@ -46,6 +48,7 @@ function toForm(v) {
     balance: v.balance ?? "",
     currency: ["ILS", "USD", "EUR"].includes(v.currency) ? v.currency : "ILS",
     barcode_type: ["qr", "code128", "ean13", "code39"].includes(v.barcode_type) ? v.barcode_type : "none",
+    visibility: v.visibility === "private" ? "private" : "shared",
     expires_at: dateOnly(v.expires_at),
   }
 }
@@ -61,6 +64,7 @@ function fromForm(f, { withBalance }) {
     barcode_type: f.barcode_type,
     barcode_value: f.barcode_value.trim(),
     notes: f.notes.trim(),
+    visibility: f.visibility,
   }
   if (withBalance) out.balance = parseAmount(f.balance) ?? out.amount ?? 0
   return out
@@ -202,6 +206,7 @@ function VoucherCard({ v }) {
       ${v.expires_at && html`<span>${fmtDate(v.expires_at)}</span>`}
     </div>
     <div class="meta side">
+      ${v.visibility === "private" && html`<span class="pill">🔒 פרטי</span>`}
       ${v.status === "partially_used" ? html`<span>מתוך <bdi dir="ltr">${money(v.amount, v.currency)}</bdi></span>` : v.status === "used" || v.status === "expired" ? html`<span class=${"pill " + v.status}>${STATUS_LABEL[v.status]}</span>` : ""}
     </div>
     ${v.status === "partially_used" && html`<div class="progress" style=${`--c:${storeColor(v.store)}`}><i style=${`width:${pct}%`}></i></div>`}
@@ -253,7 +258,9 @@ function Detail({ id }) {
     ev.preventDefault()
     setError("")
     try {
-      setV(await api.updateItem(COLLECTION, id, fromForm(form, { withBalance: false })))
+      const data = fromForm(form, { withBalance: false })
+      if (v.owner !== getMe()?.id) delete data.visibility // only the owner may change it
+      setV(await api.updateItem(COLLECTION, id, data))
       setEditing(false)
       toast("נשמר")
     } catch (err) {
@@ -300,7 +307,7 @@ function Detail({ id }) {
     return html`<main key="edit">
       <header class="top"><button class="ghost" onClick=${() => setEditing(false)}>ביטול</button><h2>עריכה</h2><span style="width:48px"></span></header>
       <form onSubmit=${saveEdit}>
-        <${ItemForm} fields=${FIELDS} value=${form} onChange=${setForm} hide=${["balance"]} extras=${formExtras} />
+        <${ItemForm} fields=${FIELDS} value=${form} onChange=${setForm} hide=${v.owner === getMe()?.id ? ["balance"] : ["balance", "visibility"]} extras=${formExtras} />
         ${error && html`<p class="error">${error}</p>`}
         <div class="actions"><button class="primary"><${Icon} name="check" size=${18} />שמירה</button></div>
       </form>
