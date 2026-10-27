@@ -32,7 +32,7 @@ const mk = await call("POST", "/api/collections/users/records", {
   token: admin, body: { email: USER.email, password: USER.password, passwordConfirm: USER.password },
 })
 check("superuser can create the user", mk.s === 200, JSON.stringify(mk.j))
-// A plays Gilad: the admin. The daily email feed covers admin households only.
+// A plays Gilad: the admin.
 await call("PATCH", `/api/collections/users/records/${mk.j.id}`, { token: admin, body: { is_admin: true } })
 
 // --- unauthenticated access
@@ -127,6 +127,10 @@ const internal = async (method, path, body) => {
   try { j = await r.json() } catch (_) {}
   return { s: r.status, j }
 }
+// The digest feed as one row per (recipient, item); dueFor keeps one recipient's rows (default: A).
+const dueRows = async (day, qs = "") => (await internal("GET", `/api/internal/alerts/due?today=${day}${qs}`)).j.digests.flatMap((d) => d.items.map((i) => ({ ...i, user: d.user, email: d.email })))
+const dueFor = async (day, qs = "", who = ok.j.record.id) => (await dueRows(day, qs)).filter((r) => r.user === who)
+const ackRows = (rows) => internal("POST", "/api/internal/alerts/ack", { items: rows.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold, user: i.user })) })
 const today = new Date().toISOString().slice(0, 10)
 const plus = (n) => new Date(Date.parse(today) + n * 864e5).toISOString().slice(0, 10) + " 00:00:00.000Z"
 const mkv = async (store, days, extra = {}) =>
@@ -144,33 +148,33 @@ check("alerts due: wrong secret rejected", (await fetch(B + "/api/internal/alert
 check("alerts due: no secret rejected", (await fetch(B + "/api/internal/alerts/due")).status === 401)
 check("alerts ack: no secret rejected", (await fetch(B + "/api/internal/alerts/ack", { method: "POST" })).status === 401)
 
-let due = await internal("GET", `/api/internal/alerts/due?today=${today}`)
-let m = byStore(due.j.items)
+let due = await dueFor(today)
+let m = byStore(due)
 check("due: thresholds 14/14/7/7/1/1 and nothing else",
   Object.keys(m).sort().join() === "d0,d1,d10,d14,d3,d7" &&
   [m.d14.threshold, m.d10.threshold, m.d7.threshold, m.d3.threshold, m.d1.threshold, m.d0.threshold].join() === "14,14,7,7,1,1",
-  JSON.stringify(due.j.items.map((i) => [i.title, i.threshold])))
+  JSON.stringify(due.map((i) => [i.title, i.threshold])))
 check("due: days_left and fields", m.d3.days_left === 3 && m.d0.days_left === 0 && m.d7.amount === 100 && m.d7.due_date === plus(7).slice(0, 10) && m.d7.currency === "ILS" && m.d7.kind === "voucher_expiry" && m.d7.item_type === "voucher" && m.d7.item_id === av.d7 && m.d7.visibility === "shared" && /^[a-z0-9]{15}$/.test(m.d7.owner), JSON.stringify(m.d7))
 
-const ackBody = { items: due.j.items.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold })) }
-check("ack returns 204", (await internal("POST", "/api/internal/alerts/ack", ackBody)).s === 204)
-due = await internal("GET", `/api/internal/alerts/due?today=${today}`)
-check("after ack nothing is due again", due.j.items.length === 0, JSON.stringify(due.j.items.map((i) => i.title)))
-check("duplicate ack is harmless", (await internal("POST", "/api/internal/alerts/ack", ackBody)).s === 204)
+const ackBody = due
+check("ack returns 204", (await ackRows(ackBody)).s === 204)
+due = await dueFor(today)
+check("after ack nothing is due again", due.length === 0, JSON.stringify(due.map((i) => i.title)))
+check("duplicate ack is harmless", (await ackRows(ackBody)).s === 204)
 
 const tomorrow = new Date(Date.parse(today) + 864e5).toISOString().slice(0, 10)
-due = await internal("GET", `/api/internal/alerts/due?today=${tomorrow}`)
-check("next day: everything already alerted stays quiet", due.j.items.length === 0, JSON.stringify(due.j.items.map((i) => i.title)))
+due = await dueFor(tomorrow)
+check("next day: everything already alerted stays quiet", due.length === 0, JSON.stringify(due.map((i) => i.title)))
 
 const in3 = new Date(Date.parse(today) + 3 * 864e5).toISOString().slice(0, 10)
-due = await internal("GET", `/api/internal/alerts/due?today=${in3}`)
-m = byStore(due.j.items)
+due = await dueFor(in3)
+m = byStore(due)
 check("+3 days: d10 escalates 14->7, d3 escalates 7->1, the rest stay quiet",
   Object.keys(m).sort().join() === "d10,d3" && m.d10.threshold === 7 && m.d3.threshold === 1,
-  JSON.stringify(due.j.items.map((i) => [i.title, i.threshold])))
+  JSON.stringify(due.map((i) => [i.title, i.threshold])))
 check("bad ack body rejected", (await internal("POST", "/api/internal/alerts/ack", { items: "x" })).s === 400)
 for (const id of Object.values(av)) await call("DELETE", `/api/collections/vouchers/records/${id}`, { token })
-check("deleting vouchers removes their deadlines", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.length === 0)
+check("deleting vouchers removes their deadlines", (await dueFor(today)).length === 0)
 
 // ===================== Phase 0: shared layer =====================
 const USER_B = { email: "b@test.local", password: "UserBPassw0rd!x" }
@@ -330,7 +334,7 @@ wd = await deadlinesOf(w1.j.id)
 check("warranty: edits resync the deadlines", wd.length === 2 && wd.every((d) => d.title === "מקרר 2"))
 await call("PATCH", `${WCOL}/${w1.j.id}`, { token, body: { archived: true } })
 check("warranty: archived -> both deadlines done", (await deadlinesOf(w1.j.id)).every((d) => d.status === "done"))
-check("warranty: archived items don't alert", !(await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.some((i) => i.item_id === w1.j.id))
+check("warranty: archived items don't alert", !(await dueFor(today)).some((i) => i.item_id === w1.j.id))
 await call("PATCH", `${WCOL}/${w1.j.id}`, { token, body: { archived: false } })
 check("warranty: unarchived -> deadlines open", (await deadlinesOf(w1.j.id)).every((d) => d.status === "open"))
 
@@ -343,18 +347,18 @@ const wa = {
   ret1: await mkw("ret1", { return_end: plus(1) }),
   ret9: await mkw("ret9", { return_end: plus(9) }),
 }
-let wdue = await internal("GET", `/api/internal/alerts/due?today=${today}`)
-m = byStore(wdue.j.items)
+let wdue = await dueFor(today)
+m = byStore(wdue)
 check("warranty alerts: 30/7 for warranty_end, 5/1 for return_window, nothing outside",
   ["end20", "end6", "ret4", "ret1"].every((k) => m[k]) && !m.end60 && !m.ret9 && [m.end20.threshold, m.end6.threshold, m.ret4.threshold, m.ret1.threshold].join() === "30,7,5,1",
-  JSON.stringify(wdue.j.items.map((i) => [i.title, i.kind, i.threshold])))
+  JSON.stringify(wdue.map((i) => [i.title, i.kind, i.threshold])))
 check("warranty alerts: kinds and item type", m.end20.kind === "warranty_end" && m.ret4.kind === "return_window" && m.ret4.item_type === "warranty" && m.ret4.amount === 250)
-await internal("POST", "/api/internal/alerts/ack", { items: wdue.j.items.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold })) })
-check("warranty alerts: nothing repeats after ack", !(await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.some((i) => i.item_type === "warranty"))
+await ackRows(wdue)
+check("warranty alerts: nothing repeats after ack", !(await dueFor(today)).some((i) => i.item_type === "warranty"))
 const w3 = new Date(Date.parse(today) + 3 * 864e5).toISOString().slice(0, 10)
-wdue = await internal("GET", `/api/internal/alerts/due?today=${w3}`)
-m = byStore(wdue.j.items)
-check("warranty alerts: 3 days later only ret4 escalates 5->1", wdue.j.items.filter((i) => i.item_type === "warranty").map((i) => `${i.title}:${i.threshold}`).join() === "ret4:1", JSON.stringify(wdue.j.items.map((i) => [i.title, i.threshold])))
+wdue = await dueFor(w3)
+m = byStore(wdue)
+check("warranty alerts: 3 days later only ret4 escalates 5->1", wdue.filter((i) => i.item_type === "warranty").map((i) => `${i.title}:${i.threshold}`).join() === "ret4:1", JSON.stringify(wdue.map((i) => [i.title, i.threshold])))
 
 // export / import round trip with warranties
 const wexp = await call("GET", "/api/export", { token })
@@ -387,7 +391,7 @@ check("resync with warranties is a no-op", wrs.j.orphans === 0 && wstats.deadlin
 await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: rlSettings.rateLimits } })
 for (const r of wRules) await call("PATCH", `/api/collections/alert_rules/records/${r.id}`, { token, body: { enabled: false } })
 for (const id of [w1.j.id, ...Object.values(wa)]) await call("DELETE", `${WCOL}/${id}`, { token })
-check("deleting warranties leaves no deadlines behind", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.every((i) => i.item_type !== "warranty"))
+check("deleting warranties leaves no deadlines behind", (await dueFor(today)).every((i) => i.item_type !== "warranty"))
 
 // ===================== Phase 2: subscriptions =====================
 const SCOL = "/api/collections/subscriptions/records"
@@ -412,10 +416,10 @@ const y3 = await mks("YearlyPaused", { cycle: "yearly", next_billing: plus(3), s
 let sd = await deadlinesOf(y1.id)
 check("subscription: yearly active gets a subscription_billing deadline", sd.length === 1 && sd[0].kind === "subscription_billing" && sd[0].status === "open" && sd[0].amount === 400 && sd[0].title === "Yearly6" && sd[0].due_date.slice(0, 10) === plus(6).slice(0, 10), JSON.stringify(sd))
 check("subscription: paused yearly deadline is done", (await deadlinesOf(y3.id))[0]?.status === "done")
-let sdue = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.filter((i) => i.item_type === "subscription")
+let sdue = (await dueFor(today)).filter((i) => i.item_type === "subscription")
 check("subscription alerts: 7 days before, only the near yearly one", sdue.length === 1 && sdue[0].title === "Yearly6" && sdue[0].threshold === 7, JSON.stringify(sdue))
 await call("PATCH", `${SCOL}/${y1.id}`, { token, body: { status: "cancelled" } })
-check("subscription: cancelled stops alerting", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.every((i) => i.item_type !== "subscription"))
+check("subscription: cancelled stops alerting", (await dueFor(today)).every((i) => i.item_type !== "subscription"))
 await call("PATCH", `${SCOL}/${y1.id}`, { token, body: { status: "active", cycle: "monthly" } })
 check("subscription: switching to monthly removes the deadline", (await deadlinesOf(y1.id)).length === 0)
 
@@ -452,7 +456,7 @@ const sst2 = (await internal("GET", "/api/internal/stats")).j
 check("resync with subscriptions is a no-op", srs.j.orphans === 0 && sst.deadlines === sst2.deadlines && sst.subscriptions === sst2.subscriptions && sst.subscriptions >= 8, JSON.stringify([srs.j, sst, sst2]))
 await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: rlSettings2.rateLimits } })
 for (const x of (await call("GET", `${SCOL}?perPage=200`, { token })).j.items) await call("DELETE", `${SCOL}/${x.id}`, { token })
-check("deleting subscriptions leaves no deadlines behind", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.every((i) => i.item_type !== "subscription"))
+check("deleting subscriptions leaves no deadlines behind", (await dueFor(today)).every((i) => i.item_type !== "subscription"))
 
 // ===================== Phase 3: documents (manual only, never AI) =====================
 const DCOL = "/api/collections/documents/records"
@@ -484,11 +488,11 @@ const dc3 = await mkd("חוזה", { expiry_date: plus(5) })
 const dc4 = await mkd("רחוק", { expiry_date: plus(100) })
 const dc5 = await mkd("בלי תוקף")
 check("document: no expiry -> no deadline", (await deadlinesOf(dc5.j.id)).length === 0)
-let ddue = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.filter((i) => i.item_type === "document")
+let ddue = (await dueFor(today)).filter((i) => i.item_type === "document")
 const dm = Object.fromEntries(ddue.map((i) => [i.title, i.threshold]))
 check("document alerts: 60/30/7 thresholds, nothing for far or undated", dm["דרכון"] === 60 && dm["ביטוח"] === 30 && dm["חוזה"] === 7 && !dm["רחוק"] && !dm["בלי תוקף"], JSON.stringify(ddue.map((i) => [i.title, i.threshold])))
-await internal("POST", "/api/internal/alerts/ack", { items: ddue.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold })) })
-check("document alerts: nothing repeats after ack", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.every((i) => i.item_type !== "document"))
+await ackRows(ddue)
+check("document alerts: nothing repeats after ack", (await dueFor(today)).every((i) => i.item_type !== "document"))
 await call("PATCH", `${DCOL}/${dc1.j.id}`, { token, body: { archived: true } })
 check("document: archived -> deadline done", (await deadlinesOf(dc1.j.id))[0]?.status === "done")
 await call("PATCH", `${DCOL}/${dc1.j.id}`, { token, body: { archived: false, expiry_date: plus(300) } })
@@ -504,7 +508,7 @@ check("stats count documents", dst.documents === 4, JSON.stringify(dst))
 await internal("POST", "/api/internal/deadlines/resync")
 check("resync with documents is a no-op", (await internal("GET", "/api/internal/stats")).j.deadlines === dst.deadlines)
 for (const x of (await call("GET", `${DCOL}?perPage=200`, { token })).j.items) await call("DELETE", `${DCOL}/${x.id}`, { token })
-check("deleting documents leaves no deadlines behind", (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.every((i) => i.item_type !== "document"))
+check("deleting documents leaves no deadlines behind", (await dueFor(today)).every((i) => i.item_type !== "document"))
 // Documents must never reach the AI route, directly or through auto-detect (user B, so the quota test is unaffected).
 check("extract: the document module is refused", (await call("POST", "/api/extract", { token: tokenB, body: { module: "document", media_type: "image/png", data: "AAAA" } })).s === 400)
 const autoDoc = await call("POST", "/api/extract", { token: tokenB, body: { module: "auto", media_type: "image/png", data: "DOCUAAAA" } })
@@ -558,7 +562,7 @@ check("snooze: unknown deadline is 404", (await call("POST", "/api/deadlines/zzz
 const sn = await call("POST", `/api/deadlines/${hsoon.deadline_id}/snooze`, { token, body: { days: 7 } })
 check("snooze: returns the deadline with snoozed_until", sn.s === 200 && sn.j.deadline.snoozed_until.slice(0, 10) === plus(7).slice(0, 10), JSON.stringify(sn.j))
 check("snooze: hidden from home until then", !att((await call("GET", "/api/home", { token })).j).includes("H-soon"))
-check("snooze: hidden from the email digest too", !(await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.some((i) => i.item_id === hv.soon.id))
+check("snooze: hidden from the email digest too", !(await dueFor(today)).some((i) => i.item_id === hv.soon.id))
 const hyear = homeData.attention.find((a) => a.title === "H-yearly")
 await call("POST", `/api/deadlines/${hyear.deadline_id}/snooze`, { token, body: { days: 7 } })
 check("snooze: gone until the date, back after it passes", !att((await call("GET", "/api/home", { token })).j).includes("H-yearly") && (await call("GET", `/api/home?today=${plus(8).slice(0, 10)}`, { token })).j.attention.some((a) => a.title === "H-yearly"))
@@ -699,9 +703,9 @@ check("household: C can edit its own alert rule without touching A's", (await ca
 check("household: alert rule can't be moved to another household", (await call("PATCH", `/api/collections/alert_rules/records/${ruleC.id}`, { token: tokenC, body: { household: hhA } })).s >= 400)
 
 // the email feed uses each household's own thresholds and can be limited to one household
-const dueC = (await internal("GET", `/api/internal/alerts/due?today=${today}&household=${hhC}`)).j.items
+const dueC = (await dueRows(today, `&household=${hhC}`))
 check("alerts: household filter returns only that household, with its own thresholds", dueC.length > 0 && dueC.every((i) => i.household === hhC) && dueC.find((i) => i.title === "C-voucher").threshold === 10, JSON.stringify(dueC.map((i) => [i.title, i.threshold])))
-const dueA = (await internal("GET", `/api/internal/alerts/due?today=${today}&household=${hhA}`)).j.items
+const dueA = (await dueRows(today, `&household=${hhA}`))
 check("alerts: A's household feed has no C items", dueA.every((i) => i.household === hhA) && !dueA.some((i) => i.title.startsWith("C-")))
 
 // users can't promote themselves or move household
@@ -710,6 +714,7 @@ for (const field of [{ is_admin: true }, { household: hhA }, { disabled: true }]
   check(`escalation: a user can't set ${Object.keys(field)[0]} on themselves`, r.s >= 400, `${r.s}`)
 }
 check("escalation: a user can change their own notify_email", (await call("PATCH", `/api/collections/users/records/${userC}`, { token: tokenC, body: { notify_email: false } })).s === 200)
+await call("PATCH", `/api/collections/users/records/${userC}`, { token: tokenC, body: { notify_email: true } })
 check("escalation: a user can't read another user's record", (await call("GET", `/api/collections/users/records/${userA}`, { token: tokenC })).s === 404)
 check("escalation: users can't be listed across households", ((await call("GET", "/api/collections/users/records", { token: tokenC })).j.items || []).every((u) => u.id === userC))
 check("households: C reads only its own household, not A's", (await call("GET", `/api/collections/households/records/${hhC}`, { token: tokenC })).s === 200 && (await call("GET", `/api/collections/households/records/${hhA}`, { token: tokenC })).s === 404)
@@ -761,10 +766,26 @@ check("private: not in B's export, but in A's", !expBJson.includes("P-voucher") 
 const aDl = (await deadlinesOf(pvVoucher.id))[0]
 check("private: B can't snooze or dismiss A's private deadline", (await call("POST", `/api/deadlines/${aDl.id}/snooze`, { token: tokenB, body: { days: 7 } })).s === 404 && (await call("POST", `/api/deadlines/${aDl.id}/dismiss`, { token: tokenB })).s === 404)
 
-// the single daily email goes to Gilad (an admin) until per-user digests: private items only when an admin owns them
+// M4: one digest per recipient. Shared items reach every member once, private ones only their owner.
 const bPv = (await call("POST", "/api/collections/vouchers/records", { token: tokenB, body: { store: "BP-voucher", currency: "ILS", amount: 5, balance: 5, visibility: "private", expires_at: plus(4) } })).j
-const feedP = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.map((i) => i.title)
-check("private: the admin's private items are in the email feed, another member's are not", feedP.includes("S-voucher") && feedP.includes("P-voucher") && feedP.includes("P-doc") && !feedP.includes("BP-voucher"), JSON.stringify(feedP))
+const digestsNow = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.digests
+const rowsAll = await dueRows(today)
+const titlesOf = (who, rows = rowsAll) => rows.filter((r) => r.user === who).map((r) => r.title)
+check("digests: A gets the shared items and its own private ones, not B's", ["S-voucher", "P-voucher", "P-doc"].every((t) => titlesOf(userA).includes(t)) && !titlesOf(userA).includes("BP-voucher"), JSON.stringify(titlesOf(userA)))
+check("digests: B gets the shared items and its own private one, never A's", titlesOf(userB).includes("S-voucher") && titlesOf(userB).includes("BP-voucher") && !titlesOf(userB).some((t) => t.startsWith("P-")), JSON.stringify(titlesOf(userB)))
+check("digests: one per recipient, addressed to their own email", new Set(digestsNow.map((d) => d.user)).size === digestsNow.length && digestsNow.find((d) => d.user === userB)?.email === USER_B.email && digestsNow.find((d) => d.user === userA)?.email === USER.email)
+check("digests: a shared item appears once for each member", rowsAll.filter((r) => r.title === "S-voucher").length === 2)
+const sA = rowsAll.find((r) => r.title === "S-voucher" && r.user === userA)
+const sB = rowsAll.find((r) => r.title === "S-voucher" && r.user === userB)
+await ackRows([sA])
+let rowsAfter = await dueRows(today)
+check("ack is per recipient: A's ack leaves B's copy pending", !titlesOf(userA, rowsAfter).includes("S-voucher") && titlesOf(userB, rowsAfter).includes("S-voucher"))
+await internal("POST", "/api/internal/alerts/ack", { items: [{ deadline_id: sB.deadline_id, threshold: sB.threshold }] })
+check("ack without a user acks nobody", titlesOf(userB, await dueRows(today)).includes("S-voucher"))
+await call("PATCH", `/api/collections/users/records/${userB}`, { token: tokenB, body: { notify_email: false } })
+check("notify_email off: no digest at all, even for own private items", !(await dueRows(today)).some((r) => r.user === userB))
+await call("PATCH", `/api/collections/users/records/${userB}`, { token: tokenB, body: { notify_email: true } })
+check("notify_email back on: B's pending alerts return", titlesOf(userB, await dueRows(today)).includes("BP-voucher"))
 await call("DELETE", `/api/collections/vouchers/records/${bPv.id}`, { token: tokenB })
 
 // only the owner can change visibility
@@ -798,11 +819,14 @@ await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: { ...rl
 check("rate limit rule for public invite routes exists", rlM3.rateLimits.rules.some((r) => r.label === "/api/invites/" && r.maxRequests === 10))
 const countHH = async () => (await internal("GET", "/api/internal/stats")).j.households
 
-// fix 1: the default email feed only covers households that have an admin (A is the admin here)
+// M4: every household gets its own digests (C has no admin); disabled users get none
 const cFeedV = (await call("POST", "/api/collections/vouchers/records", { token: tokenC, body: { store: "C-feed", currency: "ILS", amount: 10, balance: 10, expires_at: plus(2) } })).j
-const feedDefault = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items
-check("alert feed: by default no items from households without an admin", !feedDefault.some((i) => i.household === hhC), JSON.stringify(feedDefault.map((i) => i.title)))
-check("alert feed: an explicit household still works", (await internal("GET", `/api/internal/alerts/due?today=${today}&household=${hhC}`)).j.items.some((i) => i.title === "C-feed"))
+const feedAll = await dueRows(today)
+check("digests: a household without an admin gets its own email", feedAll.some((r) => r.title === "C-feed" && r.user === userC) && feedAll.filter((r) => r.title === "C-feed").length === 1, JSON.stringify(feedAll.filter((r) => r.title === "C-feed")))
+check("digests: the household filter still works", (await dueRows(today, `&household=${hhC}`)).every((r) => r.household === hhC))
+await call("PATCH", `/api/collections/users/records/${userC}`, { token: admin, body: { disabled: true } })
+check("digests: a disabled user gets no email", !(await dueRows(today)).some((r) => r.user === userC))
+await call("PATCH", `/api/collections/users/records/${userC}`, { token: admin, body: { disabled: false } })
 await call("DELETE", `/api/collections/vouchers/records/${cFeedV.id}`, { token: tokenC })
 
 // fix 2: a failed user create leaves no household behind

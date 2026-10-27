@@ -24,7 +24,7 @@
     },
     {
       "id": "due",
-      "name": "Get due vouchers",
+      "name": "Get due digests",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
@@ -57,16 +57,32 @@
       }
     },
     {
-      "id": "email",
-      "name": "Build email",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "id": "split",
+      "name": "One per recipient",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
       "position": [
         440,
         0
       ],
       "parameters": {
-        "jsCode": "// n8n Code node \"Build email\" (Run Once for All Items). Returns nothing when there is nothing to report, which ends the run.\n// Input: GET /api/internal/alerts/due → items from the shared deadlines index (all modules).\nconst items = ($input.first().json.items || []).slice().sort((a, b) => a.days_left - b.days_left)\nif (!items.length) return []\n\nconst APP = \"https://vouchers.giladautomation.com\"\nconst ROUTE = { voucher: \"vouchers\", warranty: \"warranties\", subscription: \"subscriptions\", document: \"documents\" }\nconst WHAT = {\n  voucher_expiry: \"פג\",\n  warranty_end: \"האחריות נגמרת\",\n  return_window: \"חלון ההחזרה נסגר\",\n  subscription_billing: \"חיוב\",\n  document_expiry: \"פג תוקף\",\n}\nconst SECTION = { voucher: \"שוברים\", subscription: \"מנויים\", document: \"מסמכים\", warranty: \"אחריות\" }\nconst SYMBOL = { ILS: \"₪\", USD: \"$\", EUR: \"€\" }\nconst esc = (s) => String(s).replace(/[&<>\"']/g, (c) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" }[c]))\nconst money = (n, cur) => `${SYMBOL[cur] || \"\"}${Number(n).toLocaleString(\"en-US\", { maximumFractionDigits: 2 })}${SYMBOL[cur] || !cur ? \"\" : \" \" + cur}`\nconst date = (iso) => iso.split(\"-\").reverse().join(\"/\")\nconst when = (d) => (d === 0 ? \"היום\" : d === 1 ? \"מחר\" : `בעוד ${d} ימים`)\nconst allVouchers = items.every((i) => i.item_type === \"voucher\")\n\nconst first = items[0]\nconst subject = items.length === 1\n  ? `⏰ ${first.title}${first.amount ? ` (${money(first.amount, first.currency)})` : \"\"} ${WHAT[first.kind] || \"מועד\"} ${when(first.days_left)}`\n  : `⏰ ${items.length} ${allVouchers ? \"שוברים עומדים לפוג\" : \"פריטים דורשים תשומת לב\"}, הקרוב ${when(first.days_left)}`\n\nconst row = (i) => {\n  const color = i.days_left <= 1 ? \"#b91c1c\" : i.days_left <= 7 ? \"#b45309\" : \"#0f766e\"\n  const link = `${APP}/#/m/${ROUTE[i.item_type] || \"vouchers\"}/${esc(i.item_id)}`\n  return `<tr>\n    <td style=\"padding:12px 8px;border-bottom:1px solid #e2e8f0\"><a href=\"${link}\" style=\"color:#0f172a;font-weight:600;text-decoration:none\">${esc(i.title)}</a>${allVouchers ? \"\" : `<br><span style=\"color:#64748b;font-size:13px\">${WHAT[i.kind] || \"\"}</span>`}</td>\n    <td style=\"padding:12px 8px;border-bottom:1px solid #e2e8f0\" dir=\"ltr\">${i.amount ? esc(money(i.amount, i.currency)) : \"\"}</td>\n    <td style=\"padding:12px 8px;border-bottom:1px solid #e2e8f0;color:${color};font-weight:600\">${when(i.days_left)}<br><span style=\"font-weight:400;color:#64748b\">${date(i.due_date)}</span></td>\n  </tr>`\n}\n\n// One section per module (in the app's tab order), each sorted by how soon it is. Vouchers-only mail keeps the original plain look.\nconst sections = Object.keys(SECTION).map((type) => [type, items.filter((i) => i.item_type === type)]).filter(([, list]) => list.length)\nconst rows = allVouchers\n  ? items.map(row).join(\"\")\n  : sections.map(([type, list]) => `<tr><td colspan=\"3\" style=\"padding:14px 8px 4px;color:#0f766e;font-weight:700;font-size:14px\">${SECTION[type]}</td></tr>${list.map(row).join(\"\")}`).join(\"\")\n\nconst html = `<div dir=\"rtl\" style=\"font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a\">\n  <h2 style=\"margin:0 0 4px\">${allVouchers ? \"שוברים שעומדים לפוג\" : \"דורש תשומת לב\"}</h2>\n  <p style=\"margin:0 0 16px;color:#64748b\">כדאי לטפל לפני שהכסף הולך לאיבוד.</p>\n  <table style=\"width:100%;border-collapse:collapse;text-align:right\">\n    <tr style=\"color:#64748b;font-size:13px\"><th style=\"padding:6px 8px\">פריט</th><th style=\"padding:6px 8px\">סכום</th><th style=\"padding:6px 8px\">מועד</th></tr>\n    ${rows}\n  </table>\n  <p style=\"margin-top:20px\"><a href=\"${APP}\" style=\"background:#0f766e;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none\">פתיחת האפליקציה</a></p>\n</div>`\n\nreturn [{ json: { subject, html, items } }]\n"
+        "fieldToSplitOut": "digests",
+        "include": "noOtherFields",
+        "options": {}
+      }
+    },
+    {
+      "id": "email",
+      "name": "Build email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "// n8n Code node \"Build email\" (Run Once for Each Item). Input: one digest from GET /api/internal/alerts/due, split out\n// per recipient: { user, email, items }. The server never sends an empty digest.\nconst { user, email } = $input.item.json\nconst items = ($input.item.json.items || []).slice().sort((a, b) => a.days_left - b.days_left)\n\nconst APP = \"https://vouchers.giladautomation.com\"\nconst ROUTE = { voucher: \"vouchers\", warranty: \"warranties\", subscription: \"subscriptions\", document: \"documents\" }\nconst WHAT = {\n  voucher_expiry: \"פג\",\n  warranty_end: \"האחריות נגמרת\",\n  return_window: \"חלון ההחזרה נסגר\",\n  subscription_billing: \"חיוב\",\n  document_expiry: \"פג תוקף\",\n}\nconst SECTION = { voucher: \"שוברים\", subscription: \"מנויים\", document: \"מסמכים\", warranty: \"אחריות\" }\nconst SYMBOL = { ILS: \"₪\", USD: \"$\", EUR: \"€\" }\nconst esc = (s) => String(s).replace(/[&<>\"']/g, (c) => ({ \"&\": \"&amp;\", \"<\": \"&lt;\", \">\": \"&gt;\", '\"': \"&quot;\", \"'\": \"&#39;\" }[c]))\nconst money = (n, cur) => `${SYMBOL[cur] || \"\"}${Number(n).toLocaleString(\"en-US\", { maximumFractionDigits: 2 })}${SYMBOL[cur] || !cur ? \"\" : \" \" + cur}`\nconst date = (iso) => iso.split(\"-\").reverse().join(\"/\")\nconst when = (d) => (d === 0 ? \"היום\" : d === 1 ? \"מחר\" : `בעוד ${d} ימים`)\nconst allVouchers = items.every((i) => i.item_type === \"voucher\")\n\nconst first = items[0]\nconst subject = items.length === 1\n  ? `⏰ ${first.title}${first.amount ? ` (${money(first.amount, first.currency)})` : \"\"} ${WHAT[first.kind] || \"מועד\"} ${when(first.days_left)}`\n  : `⏰ ${items.length} ${allVouchers ? \"שוברים עומדים לפוג\" : \"פריטים דורשים תשומת לב\"}, הקרוב ${when(first.days_left)}`\n\nconst row = (i) => {\n  const color = i.days_left <= 1 ? \"#b91c1c\" : i.days_left <= 7 ? \"#b45309\" : \"#0f766e\"\n  const link = `${APP}/#/m/${ROUTE[i.item_type] || \"vouchers\"}/${esc(i.item_id)}`\n  return `<tr>\n    <td style=\"padding:12px 8px;border-bottom:1px solid #e2e8f0\"><a href=\"${link}\" style=\"color:#0f172a;font-weight:600;text-decoration:none\">${esc(i.title)}</a>${allVouchers ? \"\" : `<br><span style=\"color:#64748b;font-size:13px\">${WHAT[i.kind] || \"\"}</span>`}</td>\n    <td style=\"padding:12px 8px;border-bottom:1px solid #e2e8f0\" dir=\"ltr\">${i.amount ? esc(money(i.amount, i.currency)) : \"\"}</td>\n    <td style=\"padding:12px 8px;border-bottom:1px solid #e2e8f0;color:${color};font-weight:600\">${when(i.days_left)}<br><span style=\"font-weight:400;color:#64748b\">${date(i.due_date)}</span></td>\n  </tr>`\n}\n\n// One section per module (in the app's tab order), each sorted by how soon it is. Vouchers-only mail keeps the original plain look.\nconst sections = Object.keys(SECTION).map((type) => [type, items.filter((i) => i.item_type === type)]).filter(([, list]) => list.length)\nconst rows = allVouchers\n  ? items.map(row).join(\"\")\n  : sections.map(([type, list]) => `<tr><td colspan=\"3\" style=\"padding:14px 8px 4px;color:#0f766e;font-weight:700;font-size:14px\">${SECTION[type]}</td></tr>${list.map(row).join(\"\")}`).join(\"\")\n\nconst html = `<div dir=\"rtl\" style=\"font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a\">\n  <h2 style=\"margin:0 0 4px\">${allVouchers ? \"שוברים שעומדים לפוג\" : \"דורש תשומת לב\"}</h2>\n  <p style=\"margin:0 0 16px;color:#64748b\">כדאי לטפל לפני שהכסף הולך לאיבוד.</p>\n  <table style=\"width:100%;border-collapse:collapse;text-align:right\">\n    <tr style=\"color:#64748b;font-size:13px\"><th style=\"padding:6px 8px\">פריט</th><th style=\"padding:6px 8px\">סכום</th><th style=\"padding:6px 8px\">מועד</th></tr>\n    ${rows}\n  </table>\n  <p style=\"margin-top:20px\"><a href=\"${APP}\" style=\"background:#0f766e;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none\">פתיחת האפליקציה</a></p>\n  <p style=\"margin-top:20px;color:#94a3b8;font-size:12px\">אפשר לכבות את המייל היומי בהגדרות › החשבון שלי.</p>\n</div>`\n\n// `ack` is posted by \"Mark as sent\" only after this recipient's email went out.\nreturn { json: { email, subject, html, ack: items.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold, user })) } }\n",
+        "mode": "runOnceForEachItem"
       }
     },
     {
@@ -75,17 +91,21 @@
       "type": "n8n-nodes-base.gmail",
       "typeVersion": 2.1,
       "position": [
-        660,
+        880,
         0
       ],
+      "onError": "continueErrorOutput",
       "parameters": {
         "resource": "message",
         "operation": "send",
-        "sendTo": "gilad5670@gmail.com",
+        "sendTo": "={{ $json.email }}",
         "subject": "={{ $json.subject }}",
         "emailType": "html",
         "message": "={{ $json.html }}",
-        "options": {}
+        "options": {
+          "senderName": "השוברים שלי",
+          "appendAttribution": false
+        }
       },
       "credentials": {
         "gmailOAuth2": {
@@ -100,7 +120,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        880,
+        1100,
         0
       ],
       "parameters": {
@@ -110,7 +130,7 @@
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ items: $('Build email').first().json.items.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold })) }) }}",
+        "jsonBody": "={{ JSON.stringify({ items: $('Build email').item.json.ack }) }}",
         "options": {
           "timeout": 20000
         }
@@ -121,6 +141,19 @@
           "name": "Vouchers webhook secret"
         }
       }
+    },
+    {
+      "id": "failed",
+      "name": "Some emails failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        220
+      ],
+      "parameters": {
+        "errorMessage": "Some daily digest emails failed to send. They were not marked as sent, so they go out again tomorrow."
+      }
     }
   ],
   "connections": {
@@ -128,14 +161,25 @@
       "main": [
         [
           {
-            "node": "Get due vouchers",
+            "node": "Get due digests",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Get due vouchers": {
+    "Get due digests": {
+      "main": [
+        [
+          {
+            "node": "One per recipient",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One per recipient": {
       "main": [
         [
           {
@@ -162,6 +206,13 @@
         [
           {
             "node": "Mark as sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Some emails failed",
             "type": "main",
             "index": 0
           }

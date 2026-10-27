@@ -79,10 +79,12 @@ const workflow = {
 
 writeFileSync(new URL("vouchers-extract.json", dir), JSON.stringify(workflow, null, 2) + "\n")
 
-// Daily expiry email. PocketBase is reached over the docker network; the same shared secret as the extract webhook.
+// Daily expiry emails. PocketBase is reached over the docker network; the same shared secret as the extract webhook.
 const SECRET_CREDENTIAL = { httpHeaderAuth: { id: "BFsnGgHn5JSjnyB0", name: "Vouchers webhook secret" } }
 const PB = "http://pocketbase:8090/api/internal/alerts"
 
+// One email per recipient: PocketBase returns a digest per user, each is sent on its own and acked only if Gmail accepted it.
+// A failed send goes to the error output: the others are still acked, and the run then fails so the error handler emails Gilad.
 const alerts = {
   name: "Vouchers — Expiry alerts",
   nodes: [
@@ -91,7 +93,7 @@ const alerts = {
       parameters: { rule: { interval: [{ field: "days", daysInterval: 1, triggerAtHour: 9 }] } },
     },
     {
-      id: "due", name: "Get due vouchers", type: "n8n-nodes-base.httpRequest", typeVersion: 4.2, position: [220, 0],
+      id: "due", name: "Get due digests", type: "n8n-nodes-base.httpRequest", typeVersion: 4.2, position: [220, 0],
       parameters: {
         method: "GET",
         url: PB + "/due",
@@ -104,24 +106,29 @@ const alerts = {
       credentials: SECRET_CREDENTIAL,
     },
     {
-      id: "email", name: "Build email", type: "n8n-nodes-base.code", typeVersion: 2, position: [440, 0],
-      parameters: { jsCode: code("alerts-build-email.js") },
+      id: "split", name: "One per recipient", type: "n8n-nodes-base.splitOut", typeVersion: 1, position: [440, 0],
+      parameters: { fieldToSplitOut: "digests", include: "noOtherFields", options: {} },
     },
     {
-      id: "gmail", name: "Send email", type: "n8n-nodes-base.gmail", typeVersion: 2.1, position: [660, 0],
+      id: "email", name: "Build email", type: "n8n-nodes-base.code", typeVersion: 2, position: [660, 0],
+      parameters: { jsCode: code("alerts-build-email.js"), mode: "runOnceForEachItem" },
+    },
+    {
+      id: "gmail", name: "Send email", type: "n8n-nodes-base.gmail", typeVersion: 2.1, position: [880, 0],
+      onError: "continueErrorOutput",
       parameters: {
         resource: "message",
         operation: "send",
-        sendTo: "gilad5670@gmail.com",
+        sendTo: "={{ $json.email }}",
         subject: "={{ $json.subject }}",
         emailType: "html",
         message: "={{ $json.html }}",
-        options: {},
+        options: { senderName: "השוברים שלי", appendAttribution: false },
       },
       credentials: { gmailOAuth2: { id: "akNbqJm5Bbwcfr63", name: "Gmail account" } },
     },
     {
-      id: "ack", name: "Mark as sent", type: "n8n-nodes-base.httpRequest", typeVersion: 4.2, position: [880, 0],
+      id: "ack", name: "Mark as sent", type: "n8n-nodes-base.httpRequest", typeVersion: 4.2, position: [1100, 0],
       parameters: {
         method: "POST",
         url: PB + "/ack",
@@ -129,17 +136,23 @@ const alerts = {
         genericAuthType: "httpHeaderAuth",
         sendBody: true,
         specifyBody: "json",
-        jsonBody: "={{ JSON.stringify({ items: $('Build email').first().json.items.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold })) }) }}",
+        jsonBody: "={{ JSON.stringify({ items: $('Build email').item.json.ack }) }}",
         options: { timeout: 20000 },
       },
       credentials: SECRET_CREDENTIAL,
     },
+    {
+      // Below "Mark as sent" on the canvas: v1 execution order runs the upper branch (the acks) first.
+      id: "failed", name: "Some emails failed", type: "n8n-nodes-base.stopAndError", typeVersion: 1, position: [1100, 220],
+      parameters: { errorMessage: "Some daily digest emails failed to send. They were not marked as sent, so they go out again tomorrow." },
+    },
   ],
   connections: {
-    "Every day 09:00": { main: [[{ node: "Get due vouchers", type: "main", index: 0 }]] },
-    "Get due vouchers": { main: [[{ node: "Build email", type: "main", index: 0 }]] },
+    "Every day 09:00": { main: [[{ node: "Get due digests", type: "main", index: 0 }]] },
+    "Get due digests": { main: [[{ node: "One per recipient", type: "main", index: 0 }]] },
+    "One per recipient": { main: [[{ node: "Build email", type: "main", index: 0 }]] },
     "Build email": { main: [[{ node: "Send email", type: "main", index: 0 }]] },
-    "Send email": { main: [[{ node: "Mark as sent", type: "main", index: 0 }]] },
+    "Send email": { main: [[{ node: "Mark as sent", type: "main", index: 0 }], [{ node: "Some emails failed", type: "main", index: 0 }]] },
   },
   settings: { executionOrder: "v1", timezone: "Asia/Jerusalem", saveDataErrorExecution: "all", executionTimeout: 120 },
 }

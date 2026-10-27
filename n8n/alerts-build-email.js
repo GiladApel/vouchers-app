@@ -1,7 +1,7 @@
-// n8n Code node "Build email" (Run Once for All Items). Returns nothing when there is nothing to report, which ends the run.
-// Input: GET /api/internal/alerts/due → items from the shared deadlines index (all modules).
-const items = ($input.first().json.items || []).slice().sort((a, b) => a.days_left - b.days_left)
-if (!items.length) return []
+// n8n Code node "Build email" (Run Once for Each Item). Input: one digest from GET /api/internal/alerts/due, split out
+// per recipient: { user, email, items }. The server never sends an empty digest.
+const { user, email } = $input.item.json
+const items = ($input.item.json.items || []).slice().sort((a, b) => a.days_left - b.days_left)
 
 const APP = "https://vouchers.giladautomation.com"
 const ROUTE = { voucher: "vouchers", warranty: "warranties", subscription: "subscriptions", document: "documents" }
@@ -49,6 +49,8 @@ const html = `<div dir="rtl" style="font-family:Arial,sans-serif;max-width:560px
     ${rows}
   </table>
   <p style="margin-top:20px"><a href="${APP}" style="background:#0f766e;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none">פתיחת האפליקציה</a></p>
+  <p style="margin-top:20px;color:#94a3b8;font-size:12px">אפשר לכבות את המייל היומי בהגדרות › החשבון שלי.</p>
 </div>`
 
-return [{ json: { subject, html, items } }]
+// `ack` is posted by "Mark as sent" only after this recipient's email went out.
+return { json: { email, subject, html, ack: items.map((i) => ({ deadline_id: i.deadline_id, threshold: i.threshold, user })) } }

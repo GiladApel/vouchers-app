@@ -145,26 +145,17 @@ function rulesByKind(app, householdId) {
   return out
 }
 
-// Items to alert about on `today` (YYYY-MM-DD): smallest threshold reached and not yet sent for this due date.
-// Rules are per household. `householdId` limits the run to one household. Without it, only households that have an
-// admin member are included: until per-user digests (M4) the one email goes to Gilad, so other households must stay out.
-function dueItems(app, today, householdId) {
+// One digest per recipient for `today` (YYYY-MM-DD): [{ user, email, items }]. A shared item goes to every household
+// member with notify_email on, a private one only to its owner. Each item carries the smallest threshold reached, and
+// is skipped for recipients already acked for it, so a failed send is retried for that member only.
+// Rules are per household. `householdId` limits the run to one household.
+function digests(app, today, householdId) {
   const rulesCache = {}
-  const items = []
-  const adminHouseholds = {}
-  if (!householdId) for (const u of app.findRecordsByFilter("users", "is_admin = true", "", 100, 0)) adminHouseholds[u.getString("household")] = true
+  const membersCache = {}
+  const byUser = {}
   const list = app.findRecordsByFilter("deadlines", "status = 'open' && due_date >= {:today}" + (householdId ? " && household = {:hh}" : ""),
     "due_date", 2000, 0, { today: today + " 00:00:00.000Z", hh: householdId || "" })
   for (const d of list) {
-    if (!householdId && !adminHouseholds[d.getString("household")]) continue
-    // Until per-user digests (M4) the single email goes to Gilad: private items are only included when an admin owns them.
-    if (d.getString("visibility") === "private") {
-      try {
-        if (!app.findRecordById("users", d.getString("owner")).getBool("is_admin")) continue
-      } catch (_) {
-        continue
-      }
-    }
     const hh = d.getString("household")
     if (!rulesCache[hh]) rulesCache[hh] = rulesByKind(app, hh)
     const rule = rulesCache[hh][d.getString("kind")]
@@ -175,12 +166,13 @@ function dueItems(app, today, householdId) {
     const daysLeft = Math.round((Date.parse(due) - Date.parse(today)) / 864e5)
     const threshold = rule.thresholds.find((t) => daysLeft <= t)
     if (threshold === undefined) continue
-    try {
-      app.findFirstRecordByFilter("alerts_sent", "deadline = {:d} && due_date = {:due} && threshold = {:t}",
-        { d: d.id, due: d.getString("due_date"), t: threshold })
-      continue
-    } catch (_) {}
-    items.push({
+    if (!membersCache[hh]) {
+      membersCache[hh] = app.findRecordsByFilter("users", "household = {:hh} && notify_email = true && disabled != true", "", 100, 0, { hh })
+    }
+    const recipients = d.getString("visibility") === "private"
+      ? membersCache[hh].filter((u) => u.id === d.getString("owner"))
+      : membersCache[hh]
+    const item = {
       deadline_id: d.id,
       item_type: d.getString("item_type"),
       item_id: d.getString("item_id"),
@@ -194,15 +186,26 @@ function dueItems(app, today, householdId) {
       visibility: d.getString("visibility"),
       owner: d.getString("owner"),
       household: hh,
-    })
+    }
+    for (const u of recipients) {
+      try {
+        app.findFirstRecordByFilter("alerts_sent", "deadline = {:d} && due_date = {:due} && threshold = {:t} && user = {:u}",
+          { d: d.id, due: d.getString("due_date"), t: threshold, u: u.id })
+        continue
+      } catch (_) {}
+      if (!byUser[u.id]) byUser[u.id] = { user: u.id, email: u.getString("email"), items: [] }
+      byUser[u.id].items.push(item)
+    }
   }
-  return items
+  return Object.values(byUser)
 }
 
+// Records that `user` got these items. Items without a user are ignored: every send is to one recipient.
 function ack(app, items) {
   const collection = app.findCollectionByNameOrId("alerts_sent")
   let saved = 0
   for (const it of items) {
+    if (!it || !it.user) continue
     let d
     try {
       d = app.findRecordById("deadlines", String(it.deadline_id))
@@ -214,14 +217,15 @@ function ack(app, items) {
       rec.set("deadline", d.id)
       rec.set("due_date", d.getString("due_date"))
       rec.set("threshold", Number(it.threshold))
+      rec.set("user", String(it.user))
       rec.set("sent_at", new DateTime().string())
       app.save(rec)
       saved++
     } catch (_) {
-      // Unique index: already recorded for this (deadline, due_date, threshold).
+      // Unique index: already recorded for this (deadline, due_date, threshold, user), or an unknown user.
     }
   }
   return saved
 }
 
-module.exports = { TYPES, scope, canSee, sync, remove, resyncAll, dueItems, ack }
+module.exports = { TYPES, scope, canSee, sync, remove, resyncAll, digests, ack }

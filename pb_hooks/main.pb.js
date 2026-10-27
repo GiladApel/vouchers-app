@@ -217,9 +217,8 @@ routerAdd("GET", "/api/internal/alerts/due", (e) => {
 
   const q = e.requestInfo().query
   const today = /^\d{4}-\d{2}-\d{2}$/.test(q.today || "") ? q.today : new DateTime().string().slice(0, 10)
-  // `household` limits the run to one household; per-user digests replace this in M4.
-  const items = require(`${__hooks}/lib/deadlines.js`).dueItems(e.app, today, q.household || "")
-  return e.json(200, { items })
+  // `household` limits the run to one household (for tests and manual runs).
+  return e.json(200, { digests: require(`${__hooks}/lib/deadlines.js`).digests(e.app, today, q.household || "") })
 })
 
 routerAdd("POST", "/api/internal/alerts/ack", (e) => {
