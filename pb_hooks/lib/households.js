@@ -21,14 +21,55 @@ function seedRules(app, householdId) {
   }
 }
 
-// Called before a user is created: a user without a household gets a new one of their own (with default alert rules).
-function ensureHousehold(app, user) {
-  if (user.getString("household")) return
+function createHousehold(app, name) {
   const h = new Record(app.findCollectionByNameOrId("households"))
-  h.set("name", user.getString("email").split("@")[0] || "household")
+  h.set("name", name || "household")
   app.save(h)
   seedRules(app, h.id)
-  user.set("household", h.id)
+  return h
 }
 
-module.exports = { DEFAULT_RULES, seedRules, ensureHousehold }
+// Runs after a user is saved (so a failed create leaves nothing behind): a user without a household gets one of their own.
+function ensureHousehold(app, user) {
+  if (user.getString("household")) return
+  app.runInTransaction((tx) => {
+    const h = createHousehold(tx, user.getString("email").split("@")[0])
+    const u = tx.findRecordById("users", user.id)
+    u.set("household", h.id)
+    tx.save(u)
+    user.set("household", h.id)
+  })
+}
+
+const FILE_FIELDS = [["vouchers", "image"], ["warranties", "image"], ["subscriptions", "image"], ["documents", "file"]]
+
+// Bytes of uploaded originals for one household (thumbnails not counted).
+function storageUsed(app, householdId) {
+  let bytes = 0
+  for (const [col, field] of FILE_FIELDS) {
+    for (const r of app.findRecordsByFilter(col, `household = {:hh} && ${field} != ''`, "", 100000, 0, { hh: householdId })) {
+      try { bytes += $os.stat(`${app.dataDir()}/storage/${r.baseFilesPath()}/${r.getString(field)}`).size() } catch (_) {}
+    }
+  }
+  return bytes
+}
+
+function storageCapMB(app, householdId) {
+  let cap = 0
+  try { cap = app.findRecordById("households", householdId).getFloat("storage_mb") } catch (_) {}
+  return cap > 0 ? cap : Number($os.getenv("HOUSEHOLD_STORAGE_MB")) || 200
+}
+
+// Refuses a multipart (file) request once the household is at its cap. The new file isn't counted yet, so a household
+// can go over by at most one file (10 MB).
+function guardUpload(e) {
+  const type = String(e.requestInfo().headers["content_type"] || "")
+  if (!type.startsWith("multipart/form-data") || !e.auth || e.auth.collection().name !== "users") return
+  const hh = e.auth.getString("household")
+  const cap = storageCapMB(e.app, hh)
+  if (storageUsed(e.app, hh) >= cap * 1024 * 1024) {
+    throw new BadRequestError(`נגמר מקום האחסון של משק הבית (${cap}MB). אפשר למחוק קבצים ישנים או לבקש מהמנהל עוד מקום.`)
+  }
+}
+
+module.exports = { DEFAULT_RULES, seedRules, createHousehold, ensureHousehold, storageUsed, storageCapMB, guardUpload }

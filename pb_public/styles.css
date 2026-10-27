@@ -369,3 +369,9 @@ body:has(.overlay) .bottom-nav { display: none; }
 .attention-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attention-actions { display: flex; gap: 6px; flex-wrap: wrap; flex-basis: 100%; }
 .add-circle { width: 40px; height: 40px; padding: 0; border-radius: 50%; display: inline-grid; place-items: center; margin-inline-end: 6px; }
+.invite-link { display: block; word-break: break-all; margin: 6px 0; font-size: .85rem; }
+.user-list { display: grid; gap: 10px; margin: 8px 0; }
+.user-list li { border-top: 1px solid var(--line); padding-top: 8px; }
+.user-list .actions { margin-top: 6px; }
+.account .form { margin-top: 8px; }
+.notice label.check { display: flex; margin-top: 8px; padding-bottom: 0; }

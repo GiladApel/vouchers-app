@@ -1,12 +1,17 @@
 #!/bin/bash
 # Creates an app user (or resets that user's password). The user is a regular account, never a superuser.
+# Invite links (#/settings, admin section) are the normal way to add people; this script is for emergencies.
 # Run on the server so passwords never pass through chat:
 #   ssh -t do-server bash /opt/vouchers/deploy/set-user-password.sh someone@example.com
+# A new user gets a household of their own; to add them to an existing household instead:
+#   ssh -t do-server HOUSEHOLD=<household id> bash /opt/vouchers/deploy/set-user-password.sh someone@example.com
 set -euo pipefail
 
 EMAIL="${1:?usage: set-user-password.sh EMAIL}"
 ADMIN_EMAIL="${ADMIN_EMAIL:-gilad5670@gmail.com}"
 PB="${PB:-http://127.0.0.1:8090}"
+HOUSEHOLD="${HOUSEHOLD:-}"
+[ -z "$HOUSEHOLD" ] || [[ "$HOUSEHOLD" =~ ^[a-z0-9]{15}$ ]] || { echo "HOUSEHOLD must be a 15-character record id"; exit 1; }
 
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
@@ -33,7 +38,7 @@ if [ -n "$ID" ]; then
   ACTION="Password updated for existing user"
 else
   CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "content-type: application/json" -H "Authorization: $TOKEN" \
-    -d "{\"email\":\"$EMAIL\",\"password\":\"$P\",\"passwordConfirm\":\"$P\",\"emailVisibility\":true,\"verified\":true}" "$PB/api/collections/users/records")
+    -d "{\"email\":\"$EMAIL\",\"password\":\"$P\",\"passwordConfirm\":\"$P\",\"verified\":true${HOUSEHOLD:+,\"household\":\"$HOUSEHOLD\"}}" "$PB/api/collections/users/records")
   ACTION="User created"
 fi
 [ "$CODE" = "200" ] || { echo "Failed (HTTP $CODE)"; exit 1; }
@@ -41,6 +46,7 @@ fi
 LOGIN=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "content-type: application/json" -d "{\"identity\":\"$EMAIL\",\"password\":\"$P\"}" "$PB/api/collections/users/auth-with-password")
 [ "$LOGIN" = "200" ] || { echo "Login check failed (HTTP $LOGIN)"; exit 1; }
 
-echo "$ACTION: $EMAIL (login verified)"
+HH=$(curl -s -G -H "Authorization: $TOKEN" --data-urlencode "filter=email='$EMAIL'" "$PB/api/collections/users/records" | sed -nE 's/.*"household":"([^"]*)".*/\1/p')
+echo "$ACTION: $EMAIL (login verified, household $HH)"
 [ "$GENERATED" = "1" ] && echo "Generated password: $PW"
 exit 0

@@ -146,13 +146,17 @@ function rulesByKind(app, householdId) {
 }
 
 // Items to alert about on `today` (YYYY-MM-DD): smallest threshold reached and not yet sent for this due date.
-// Rules are per household. `householdId` limits the run to one household (empty = all; only Gilad's exists until per-user digests, M4).
+// Rules are per household. `householdId` limits the run to one household. Without it, only households that have an
+// admin member are included: until per-user digests (M4) the one email goes to Gilad, so other households must stay out.
 function dueItems(app, today, householdId) {
   const rulesCache = {}
   const items = []
+  const adminHouseholds = {}
+  if (!householdId) for (const u of app.findRecordsByFilter("users", "is_admin = true", "", 100, 0)) adminHouseholds[u.getString("household")] = true
   const list = app.findRecordsByFilter("deadlines", "status = 'open' && due_date >= {:today}" + (householdId ? " && household = {:hh}" : ""),
     "due_date", 2000, 0, { today: today + " 00:00:00.000Z", hh: householdId || "" })
   for (const d of list) {
+    if (!householdId && !adminHouseholds[d.getString("household")]) continue
     // Until per-user digests (M4) the single email goes to Gilad: private items are only included when an admin owns them.
     if (d.getString("visibility") === "private") {
       try {

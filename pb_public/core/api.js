@@ -45,6 +45,27 @@ export const getHome = (days = 60) => pb.send(`/api/home?days=${days}`, { method
 export const snoozeDeadline = (id, days) => pb.send(`/api/deadlines/${id}/snooze`, { method: "POST", body: { days } })
 export const dismissDeadline = (id) => pb.send(`/api/deadlines/${id}/dismiss`, { method: "POST" })
 
+/* ---------- Invites, account, admin ---------- */
+
+export const checkInvite = (token) => pb.send("/api/invites/check", { method: "POST", body: { token } })
+export const acceptInvite = (body) => pb.send("/api/invites/accept", { method: "POST", body })
+export const createInvite = (body) => pb.send("/api/invites", { method: "POST", body })
+export const listInvites = () => pb.send("/api/invites", { method: "GET" })
+export const revokeInvite = (id) => pb.send(`/api/invites/${id}/revoke`, { method: "POST" })
+export const adminUsers = () => pb.send("/api/admin/users", { method: "GET" })
+export const disableUser = (id) => pb.send(`/api/admin/users/${id}/disable`, { method: "POST" })
+export const enableUser = (id) => pb.send(`/api/admin/users/${id}/enable`, { method: "POST" })
+export const removalPlan = (id) => pb.send(`/api/admin/users/${id}/removal`, { method: "GET" })
+export const removeUser = (id, confirm) => pb.send(`/api/admin/users/${id}/remove`, { method: "POST", body: { confirm } })
+export const setNotify = (on) => users().update(pb.authStore.record.id, { notify_email: on })
+
+// A password change ends every session (PocketBase rotates the token key), so sign in again with the new one.
+export async function changePassword(oldPassword, password) {
+  const email = pb.authStore.record.email
+  await users().update(pb.authStore.record.id, { oldPassword, password, passwordConfirm: password })
+  await login(email, password)
+}
+
 export const getQuota = () => pb.send("/api/settings/bulk-mode", { method: "GET" })
 export const enableBulkMode = () => pb.send("/api/settings/bulk-mode", { method: "POST" })
 

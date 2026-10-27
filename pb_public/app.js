@@ -9,6 +9,7 @@ import { BottomNav } from "./components/BottomNav.js"
 import { MODULES, byRoute, byType } from "./modules/index.js"
 import { Settings } from "./settings.js"
 import { Home } from "./home.js"
+import { Join } from "./join.js"
 
 const html = htm.bind(h)
 
@@ -20,6 +21,8 @@ function App() {
   }, [])
   useEffect(() => { if (authed) api.loadMe() }, [authed])
   const { parts, query } = useRoute()
+  // Invite links work whether or not someone is signed in on this device.
+  if (parts[0] === "join") return html`<${Join} key=${parts[1]} token=${parts[1] || ""} /><${Toasts} />`
   const nav = authed && parts[0] !== "add" && parts[2] !== "register" && parts[1] !== "register"
   return html`${authed ? screenFor(parts, query) : html`<${Login} />`}${nav && html`<${BottomNav} parts=${parts} />`}<${Toasts} />`
 }

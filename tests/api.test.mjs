@@ -32,6 +32,8 @@ const mk = await call("POST", "/api/collections/users/records", {
   token: admin, body: { email: USER.email, password: USER.password, passwordConfirm: USER.password },
 })
 check("superuser can create the user", mk.s === 200, JSON.stringify(mk.j))
+// A plays Gilad: the admin. The daily email feed covers admin households only.
+await call("PATCH", `/api/collections/users/records/${mk.j.id}`, { token: admin, body: { is_admin: true } })
 
 // --- unauthenticated access
 for (const c of ["vouchers", "voucher_usage", "alert_log", "users"]) {
@@ -246,7 +248,7 @@ check("user B's export includes user A's voucher", expB.s === 200 && expB.j.vouc
   check("privacy: B can't list A's private voucher", !listPB.j?.items?.some((v) => v.id === priv.id))
   check("privacy: B can't view A's private voucher", (await call("GET", `/api/collections/vouchers/records/${priv.id}`, { token: tokenB })).s === 404)
   check("privacy: B can't see A's private deadline", (await deadlinesOf(priv.id, tokenB)).length === 0)
-  check("privacy: not in B's alerts digest", !(await internal("GET", `/api/internal/alerts/due?today=${today}&user=${userB}`)).j.items.some((i) => i.item_id === priv.id))
+  // A is the admin, so A's private items do reach the (admin's) daily email; covered in the M2 block.
   check("privacy: not in B's export", !(await call("GET", "/api/export", { token: tokenB })).j.vouchers.some((v) => v.id === priv.id))
   const home = await call("GET", "/api/home", { token: tokenB })
   if (home.s === 200 && home.j && typeof home.j === "object") check("privacy: not on B's home screen", !JSON.stringify(home.j).includes(priv.id))
@@ -602,6 +604,7 @@ check("bulk mode: extraction allowed again", (await extractOnce()).s === 200)
 quota = (await call("GET", "/api/settings/bulk-mode", { token })).j
 for (let i = quota.used; i <= quota.cap; i++) r429 = await extractOnce()
 check(`bulk mode: 429 after the raised cap (${quota.cap})`, r429.s === 429)
+check("global cap: once the whole app used its daily AI calls, non-admins get a clear 429", await (async () => { const r = await call("POST", "/api/extract", { token: tokenC, body: { module: "voucher", media_type: "image/png", data: "AAAA" } }); return r.s === 429 && /לכל המשתמשים/.test(r.j?.message || "") })())
 check("bulk mode is per user (B unaffected)", (await call("GET", "/api/settings/bulk-mode", { token: tokenB })).j.until === "")
 await call("POST", "/api/collections/quota_overrides/records", { token: admin, body: { user: userB, cap: 999, until: "2020-01-01 00:00:00.000Z" } })
 const qB = (await call("GET", "/api/settings/bulk-mode", { token: tokenB })).j
@@ -759,12 +762,10 @@ const aDl = (await deadlinesOf(pvVoucher.id))[0]
 check("private: B can't snooze or dismiss A's private deadline", (await call("POST", `/api/deadlines/${aDl.id}/snooze`, { token: tokenB, body: { days: 7 } })).s === 404 && (await call("POST", `/api/deadlines/${aDl.id}/dismiss`, { token: tokenB })).s === 404)
 
 // the single daily email goes to Gilad (an admin) until per-user digests: private items only when an admin owns them
-const feed1 = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.map((i) => i.title)
-check("private: not in the shared email feed when the owner is not an admin", feed1.includes("S-voucher") && !feed1.includes("P-voucher") && !feed1.includes("P-sub") && !feed1.includes("P-doc"), JSON.stringify(feed1))
-await call("PATCH", `/api/collections/users/records/${userA}`, { token: admin, body: { is_admin: true } })
-const feed2 = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.map((i) => i.title)
-check("private: included in the feed when the owner is an admin", feed2.includes("P-voucher") && feed2.includes("P-doc"), JSON.stringify(feed2))
-await call("PATCH", `/api/collections/users/records/${userA}`, { token: admin, body: { is_admin: false } })
+const bPv = (await call("POST", "/api/collections/vouchers/records", { token: tokenB, body: { store: "BP-voucher", currency: "ILS", amount: 5, balance: 5, visibility: "private", expires_at: plus(4) } })).j
+const feedP = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items.map((i) => i.title)
+check("private: the admin's private items are in the email feed, another member's are not", feedP.includes("S-voucher") && feedP.includes("P-voucher") && feedP.includes("P-doc") && !feedP.includes("BP-voucher"), JSON.stringify(feedP))
+await call("DELETE", `/api/collections/vouchers/records/${bPv.id}`, { token: tokenB })
 
 // only the owner can change visibility
 check("visibility: B can edit other fields of a shared item", (await call("PATCH", `/api/collections/vouchers/records/${pvShared.id}`, { token: tokenB, body: { notes: "from B" } })).s === 200)
@@ -775,12 +776,162 @@ const bPrivate = (await call("POST", "/api/collections/vouchers/records", { toke
 check("private: B's private item is invisible to A", (await call("GET", `/api/collections/vouchers/records/${bPrivate.id}`, { token })).s === 404 && (await call("GET", `/api/collections/vouchers/records/${bPrivate.id}`, { token: tokenB })).s === 200)
 
 const meA = (await call("GET", "/api/me", { token })).j
-check("/api/me: id, admin flag and household members", meA.id === userA && meA.is_admin === false && meA.household.members.map((m) => m.id).sort().join() === [userA, userB].sort().join() && !JSON.stringify(meA).includes("password"), JSON.stringify(meA))
+check("/api/me: id, admin flag and household members", meA.id === userA && meA.is_admin === true && meA.household.members.map((m) => m.id).sort().join() === [userA, userB].sort().join() && !JSON.stringify(meA).includes("password"), JSON.stringify(meA))
 check("/api/me: requires login", (await call("GET", "/api/me")).s === 401)
 check("/api/me: C sees only its own household", (await call("GET", "/api/me", { token: tokenC })).j.household.members.length === 1)
 
 for (const [col, id] of pvAll) await call("DELETE", `/api/collections/${col}/records/${id}`, { token })
 for (const id of [pvShared.id, bPrivate.id]) await call("DELETE", `/api/collections/vouchers/records/${id}`, { token })
+
+// ===================== Multi-user M3: invites, admin, caps =====================
+const sleep3 = (ms) => new Promise((r) => setTimeout(r, ms))
+// Auth allows 3 attempts per 10 s per IP; wait and retry instead of failing.
+const login = async (email, password) => {
+  for (let i = 0; i < 4; i++) {
+    const r = await call("POST", "/api/collections/users/auth-with-password", { body: { identity: email, password } })
+    if (r.s !== 429) return r
+    await sleep3(11000)
+  }
+}
+const rlM3 = (await call("GET", "/api/settings", { token: admin })).j
+await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: { ...rlM3.rateLimits, rules: rlM3.rateLimits.rules.map((r) => (r.label === "/api/invites/" ? { ...r, maxRequests: 1000 } : r)) } } })
+check("rate limit rule for public invite routes exists", rlM3.rateLimits.rules.some((r) => r.label === "/api/invites/" && r.maxRequests === 10))
+const countHH = async () => (await internal("GET", "/api/internal/stats")).j.households
+
+// fix 1: the default email feed only covers households that have an admin (A is the admin here)
+const cFeedV = (await call("POST", "/api/collections/vouchers/records", { token: tokenC, body: { store: "C-feed", currency: "ILS", amount: 10, balance: 10, expires_at: plus(2) } })).j
+const feedDefault = (await internal("GET", `/api/internal/alerts/due?today=${today}`)).j.items
+check("alert feed: by default no items from households without an admin", !feedDefault.some((i) => i.household === hhC), JSON.stringify(feedDefault.map((i) => i.title)))
+check("alert feed: an explicit household still works", (await internal("GET", `/api/internal/alerts/due?today=${today}&household=${hhC}`)).j.items.some((i) => i.title === "C-feed"))
+await call("DELETE", `/api/collections/vouchers/records/${cFeedV.id}`, { token: tokenC })
+
+// fix 2: a failed user create leaves no household behind
+const hhBefore = await countHH()
+const dupUser = await call("POST", "/api/collections/users/records", { token: admin, body: { email: USER.email, password: "Whatever12345", passwordConfirm: "Whatever12345" } })
+check("orphans: duplicate email is rejected and no household is created", dupUser.s === 400 && (await countHH()) === hhBefore, `${dupUser.s} ${hhBefore}`)
+
+// invites: admin only
+check("invites: anonymous can't create", (await call("POST", "/api/invites", { body: { kind: "new_household" } })).s === 401)
+check("invites: a non-admin can't create", (await call("POST", "/api/invites", { token: tokenB, body: { kind: "new_household" } })).s === 403)
+check("invites: a non-admin can't list", (await call("GET", "/api/invites", { token: tokenB })).s === 403)
+check("invites: unknown kind rejected", (await call("POST", "/api/invites", { token, body: { kind: "superuser" } })).s === 400)
+const invNew = (await call("POST", "/api/invites", { token, body: { kind: "new_household", note: "friend" } })).j
+check("invites: admin gets a one-time token", typeof invNew.token === "string" && invNew.token.length >= 40 && invNew.kind === "new_household", JSON.stringify(invNew))
+const chk = await call("POST", "/api/invites/check", { body: { token: invNew.token } })
+check("invites: check works anonymously and tells the kind only", chk.s === 200 && chk.j.kind === "new_household" && Object.keys(chk.j).length === 1, JSON.stringify(chk.j))
+check("invites: a wrong token is rejected", (await call("POST", "/api/invites/check", { body: { token: "x".repeat(43) } })).s === 404)
+check("invites: a missing token is rejected", (await call("POST", "/api/invites/check", { body: {} })).s === 404)
+const NEWU = { email: "friend@test.local", password: "FriendPassw0rd" }
+const acc = (body) => call("POST", "/api/invites/accept", { body: { token: invNew.token, ...body } })
+check("accept: short password rejected", (await acc({ email: NEWU.email, password: "short", consent: true })).s === 400)
+check("accept: consent required", (await acc({ email: NEWU.email, password: NEWU.password })).s === 400)
+check("accept: bad email rejected", (await acc({ email: "not-an-email", password: NEWU.password, consent: true })).s === 400)
+const hhBeforeDup = await countHH()
+check("accept: an existing email is rejected and leaves no household", (await acc({ email: USER.email, password: NEWU.password, consent: true })).s === 400 && (await countHH()) === hhBeforeDup)
+check("accept: the invite is still open after failed attempts", (await call("POST", "/api/invites/check", { body: { token: invNew.token } })).s === 200)
+const okAcc = await acc({ email: NEWU.email.toUpperCase(), password: NEWU.password, consent: true })
+check("accept: creates the user (email lower-cased)", okAcc.s === 200 && okAcc.j.email === NEWU.email, JSON.stringify(okAcc.j))
+check("accept: the token can't be used twice", (await acc({ email: "second@test.local", password: NEWU.password, consent: true })).s === 404)
+check("accept: one new household", (await countHH()) === hhBeforeDup + 1)
+const friendLogin = await login(NEWU.email, NEWU.password)
+const tokenF = friendLogin.j.token
+const userF = friendLogin.j.record.id
+const meF = (await call("GET", "/api/me", { token: tokenF })).j
+check("invitee: signs in, own household, alone, not admin", tokenF && meF.household.id && meF.household.id !== hhA && meF.household.members.length === 1 && meF.is_admin === false, JSON.stringify(meF))
+check("invitee: default alert rules", (await call("GET", "/api/collections/alert_rules/records", { token: tokenF })).j.items.length === 5)
+check("invitee: sees nothing of A's household", ((await call("GET", "/api/collections/vouchers/records?perPage=500", { token: tokenF })).j.items || []).length === 0)
+check("/api/me: storage used and cap", meF.storage && meF.storage.used_mb === 0 && meF.storage.cap_mb === 200, JSON.stringify(meF.storage))
+
+// concurrent double accept: exactly one wins, nothing orphaned
+const invRace = (await call("POST", "/api/invites", { token, body: { kind: "new_household" } })).j
+const hhBeforeRace = await countHH()
+const race = await Promise.all(["race1@test.local", "race2@test.local"].map((email) => call("POST", "/api/invites/accept", { body: { token: invRace.token, email, password: "RacePassw0rd!", consent: true } })))
+check("accept: two simultaneous accepts, exactly one succeeds", race.filter((r) => r.s === 200).length === 1, JSON.stringify(race.map((r) => r.s)))
+check("accept: the race leaves exactly one new household", (await countHH()) === hhBeforeRace + 1)
+
+// expired and revoked
+const invOld = (await call("POST", "/api/invites", { token, body: { kind: "new_household" } })).j
+await call("PATCH", `/api/collections/invites/records/${invOld.id}`, { token: admin, body: { expires: "2020-01-01 00:00:00.000Z" } })
+check("invites: expired tokens are rejected", (await call("POST", "/api/invites/check", { body: { token: invOld.token } })).s === 404)
+const invRev = (await call("POST", "/api/invites", { token, body: { kind: "new_household" } })).j
+check("invites: revoke works and is admin-only", (await call("POST", `/api/invites/${invRev.id}/revoke`, { token: tokenB })).s === 403 && (await call("POST", `/api/invites/${invRev.id}/revoke`, { token })).s === 204 && (await call("POST", "/api/invites/check", { body: { token: invRev.token } })).s === 404)
+const invList = (await call("GET", "/api/invites", { token })).j.items
+check("invites: list shows status and who used it, never the token or hash", invList.some((i) => i.id === invNew.id && i.status === "used" && i.used_by === NEWU.email) && invList.some((i) => i.id === invOld.id && i.status === "expired") && !JSON.stringify(invList).includes("token"), JSON.stringify(invList.slice(0, 2)))
+check("invites: hook-only collection, not readable by users", (await call("GET", "/api/collections/invites/records", { token })).s === 403)
+
+// join an existing household
+const invJoin = (await call("POST", "/api/invites", { token, body: { kind: "join_household" } })).j
+const JOINU = { email: "member@test.local", password: "MemberPassw0rd" }
+check("join: accepted", (await call("POST", "/api/invites/accept", { body: { token: invJoin.token, ...JOINU, consent: true } })).s === 200)
+const joinLogin = await login(JOINU.email, JOINU.password)
+const tokenJ = joinLogin.j.token
+const userJ = joinLogin.j.record.id
+check("join: the member is in the admin's household and sees its shared items", (await call("GET", "/api/me", { token: tokenJ })).j.household.id === hhA && (await call("GET", "/api/me", { token })).j.household.members.length === 3)
+
+// password reset link
+const invReset = (await call("POST", "/api/invites", { token, body: { kind: "reset", user: userJ } })).j
+const chkReset = (await call("POST", "/api/invites/check", { body: { token: invReset.token } })).j
+check("reset: check shows the account's email", chkReset.kind === "reset" && chkReset.email === JOINU.email, JSON.stringify(chkReset))
+check("reset: sets a new password", (await call("POST", "/api/invites/accept", { body: { token: invReset.token, password: "NewMemberPassw0rd" } })).s === 200)
+check("reset: the old session ends", (await call("GET", "/api/me", { token: tokenJ })).s === 401)
+const reLogin = await login(JOINU.email, "NewMemberPassw0rd")
+check("reset: the new password works", reLogin.s === 200)
+const tokenJ2 = reLogin.j.token
+
+// admin: users, disable / enable
+check("admin users: non-admin gets 403", (await call("GET", "/api/admin/users", { token: tokenB })).s === 403)
+const ulist = (await call("GET", "/api/admin/users", { token })).j.items
+check("admin users: list with households, no secrets", ulist.length >= 6 && ulist.find((u) => u.id === userF).household.id === meF.household.id && !JSON.stringify(ulist).includes("password") && !JSON.stringify(ulist).includes("tokenKey"), JSON.stringify(ulist[0]))
+check("admin: can't disable yourself", (await call("POST", `/api/admin/users/${userA}/disable`, { token })).s === 400)
+check("admin: a non-admin can't disable anyone", (await call("POST", `/api/admin/users/${userF}/disable`, { token: tokenB })).s === 403)
+check("disable: ok", (await call("POST", `/api/admin/users/${userF}/disable`, { token })).j.disabled === true)
+check("disable: the existing token stops working", (await call("GET", "/api/me", { token: tokenF })).s === 401)
+check("disable: can't sign in", (await login(NEWU.email, NEWU.password)).s >= 400)
+check("enable: ok", (await call("POST", `/api/admin/users/${userF}/enable`, { token })).j.disabled === false)
+const fBack = await login(NEWU.email, NEWU.password)
+check("enable: can sign in again", fBack.s === 200)
+const tokenF2 = fBack.j.token
+
+// bulk mode is admin-only now
+check("bulk mode: a non-admin is refused", (await call("POST", "/api/settings/bulk-mode", { token: tokenB })).s === 403)
+
+// storage cap per household (admin can set storage_mb on a household; here a tiny cap for C)
+await call("PATCH", `/api/collections/households/records/${hhC}`, { token: admin, body: { storage_mb: 0.00001 } })
+const upC = () => { const f = new FormData(); f.append("title", "C-cap"); f.append("file", new Blob([png], { type: "image/png" }), "c.png"); return call("POST", DCOL, { token: tokenC, form: f }) }
+const up1 = await upC()
+const up2 = await upC()
+check("storage cap: the first upload under the cap works, the next is refused with a message", up1.s === 200 && up2.s === 400 && /אחסון/.test(up2.j?.message || ""), JSON.stringify([up1.s, up2.s, up2.j]))
+check("storage cap: records without files are still allowed", (await call("POST", SCOL, { token: tokenC, body: { service: "C-nofile", amount: 1, cycle: "monthly", status: "active" } })).s === 200)
+check("storage cap: other households are not affected", (await mkd("A-after-cap")).s === 200)
+await call("PATCH", `/api/collections/households/records/${hhC}`, { token: admin, body: { storage_mb: 0 } })
+
+// remove a member who shares a household: private deleted, shared moves to the admin
+const jPriv = (await call("POST", "/api/collections/vouchers/records", { token: tokenJ2, body: { store: "J-private", currency: "ILS", amount: 5, balance: 5, visibility: "private", expires_at: plus(3) } })).j
+const jShared = (await call("POST", "/api/collections/vouchers/records", { token: tokenJ2, body: { store: "J-shared", currency: "ILS", amount: 5, balance: 5, expires_at: plus(3) } })).j
+check("remove: a non-admin can't preview", (await call("GET", `/api/admin/users/${userJ}/removal`, { token: tokenB })).s === 403)
+check("remove: can't remove yourself or an admin", (await call("GET", `/api/admin/users/${userA}/removal`, { token })).s === 400)
+const prevJ = (await call("GET", `/api/admin/users/${userJ}/removal`, { token })).j
+check("remove preview (member): deletes only their private items, moves shared to the admin", prevJ.delete.vouchers === 1 && prevJ.transfer.count === 1 && prevJ.transfer.to === USER.email && prevJ.household_deleted === false && !JSON.stringify(prevJ).includes("_ids"), JSON.stringify(prevJ))
+check("remove: wrong confirmation refused", (await call("POST", `/api/admin/users/${userJ}/remove`, { token, body: { confirm: "nope" } })).s === 400)
+const remJ = await call("POST", `/api/admin/users/${userJ}/remove`, { token, body: { confirm: JOINU.email } })
+check("remove (member): done, same numbers as the preview", remJ.s === 200 && ["vouchers", "subscriptions", "documents", "warranties"].every((k) => remJ.j.delete[k] === prevJ.delete[k]), JSON.stringify(remJ.j))
+check("remove (member): private item gone, shared item now owned by the admin", (await call("GET", `/api/collections/vouchers/records/${jPriv.id}`, { token: admin })).s === 404 && (await call("GET", `/api/collections/vouchers/records/${jShared.id}`, { token })).j.owner === userA)
+check("remove (member): deadlines follow (shared one reassigned, private one gone)", (await deadlinesOf(jShared.id))[0]?.owner === userA && (await call("GET", `/api/collections/deadlines/records?filter=${encodeURIComponent(`item_id="${jPriv.id}"`)}`, { token: admin })).j.totalItems === 0)
+check("remove (member): the account is gone", (await call("GET", `/api/collections/users/records/${userJ}`, { token: admin })).s === 404)
+await call("DELETE", `/api/collections/vouchers/records/${jShared.id}`, { token })
+
+// remove a sole member: the whole household goes, files included
+const fDocForm = new FormData(); fDocForm.append("title", "F-doc"); fDocForm.append("file", new Blob([png], { type: "image/png" }), "f.png")
+const fDoc = (await call("POST", DCOL, { token: tokenF2, form: fDocForm })).j
+const fSub = (await call("POST", SCOL, { token: tokenF2, body: { service: "F-sub", amount: 3, cycle: "yearly", status: "active", next_billing: plus(5) } })).j
+const prevF = (await call("GET", `/api/admin/users/${userF}/removal`, { token })).j
+check("remove preview (sole member): whole household with its files", prevF.household_deleted === true && prevF.delete.documents === 1 && prevF.delete.subscriptions === 1 && prevF.files === 1 && prevF.transfer === null, JSON.stringify(prevF))
+const hhBeforeRemove = await countHH()
+const remF = await call("POST", `/api/admin/users/${userF}/remove`, { token, body: { confirm: NEWU.email } })
+check("remove (sole member): user, household, items, rules and deadlines gone", remF.s === 200 && (await countHH()) === hhBeforeRemove - 1 && (await call("GET", `/api/collections/documents/records/${fDoc.id}`, { token: admin })).s === 404 && (await call("GET", `/api/collections/alert_rules/records?filter=${encodeURIComponent(`household="${meF.household.id}"`)}`, { token: admin })).j.totalItems === 0 && (await call("GET", `/api/collections/deadlines/records?filter=${encodeURIComponent(`item_id="${fSub.id}"`)}`, { token: admin })).j.totalItems === 0, JSON.stringify(remF.j))
+check("remove (sole member): the file is gone from storage", (await fetch(B + `/api/files/documents/${fDoc.id}/${fDoc.file}?token=${(await call("POST", "/api/files/token", { token: admin })).j.token}`)).status === 404)
+
+await call("PATCH", "/api/settings", { token: admin, body: { rateLimits: rlM3.rateLimits } })
 
 // --- headers + static
 const home = await fetch(B + "/")

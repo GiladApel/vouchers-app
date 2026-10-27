@@ -5,6 +5,8 @@ import * as api from "./core/api.js"
 import { Icon, toast } from "./core/ui.js"
 import { todayISO } from "./core/util.js"
 import { MODULES, KIND_LABEL } from "./modules/index.js"
+import { useMe } from "./core/me.js"
+import { Account, Admin } from "./admin.js"
 
 const html = htm.bind(h)
 
@@ -16,9 +18,11 @@ const fmtDateTime = (s) => {
 export function Settings() {
   return html`<main key="settings">
     <header class="top"><a class="ghost" href="#/"><${Icon} name="back" size=${18} />חזרה</a><h2>הגדרות</h2><span style="width:64px"></span></header>
+    <${Account} />
     <${AlertRules} />
     <${Quota} />
     <${Backup} />
+    <${Admin} />
   </main>`
 }
 
@@ -65,6 +69,7 @@ function AlertRules() {
 }
 
 function Quota() {
+  const me = useMe()
   const [q, setQ] = useState(null)
   const [error, setError] = useState("")
   useEffect(() => { api.getQuota().then(setQ).catch((err) => setError(api.errorMessage(err))) }, [])
@@ -84,7 +89,7 @@ function Quota() {
     ${q && html`<p>היום: <b>${q.used}</b> מתוך <b>${q.cap}</b></p>`}
     ${q?.until
       ? html`<p class="notice">מצב העלאה מרובה פעיל עד ${fmtDateTime(q.until)}. הוא יכבה לבד.</p>`
-      : html`<button onClick=${enable}>הפעלת מצב העלאה מרובה ל-24 שעות</button>`}
+      : me?.is_admin && html`<button onClick=${enable}>הפעלת מצב העלאה מרובה ל-24 שעות</button>`}
     ${error && html`<p class="error">${error}</p>`}
   </section>`
 }

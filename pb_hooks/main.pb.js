@@ -19,10 +19,15 @@ routerUse((e) => {
 
 // ---------- Households ----------
 
-// A user created without a household (scripts, admin UI, tests) gets a new one of their own, with default alert rules.
 onRecordCreate((e) => {
-  require(`${__hooks}/lib/households.js`).ensureHousehold(e.app, e.record)
   e.record.set("notify_email", true)
+  return e.next()
+}, "users")
+
+// A user created without a household (script, admin UI, tests) gets one of their own, with default alert rules.
+// After the save, so a failed create (e.g. duplicate email) leaves no orphan household behind.
+onRecordAfterCreateSuccess((e) => {
+  require(`${__hooks}/lib/households.js`).ensureHousehold(e.app, e.record)
   return e.next()
 }, "users")
 
@@ -193,6 +198,7 @@ routerAdd("GET", "/api/settings/bulk-mode", (e) => {
 
 // Temporary higher extraction cap for 24h. Each switch-on is a row in quota_overrides (the log); it expires on its own.
 routerAdd("POST", "/api/settings/bulk-mode", (e) => {
+  if (!e.auth.getBool("is_admin")) throw new ForbiddenError("רק מנהל יכול להפעיל מצב העלאה מרובה")
   const until = new Date(Date.now() + 24 * 3600 * 1000).toISOString().replace("T", " ")
   const rec = new Record(e.app.findCollectionByNameOrId("quota_overrides"))
   rec.set("user", e.auth.id)
@@ -263,6 +269,77 @@ routerAdd("GET", "/api/internal/stats", (e) => {
   })
 })
 
+// ---------- Storage cap (per household) ----------
+
+// Uploads stop once the household's originals reach its cap (lib/households.js guardUpload).
+onRecordCreateRequest((e) => {
+  require(`${__hooks}/lib/households.js`).guardUpload(e)
+  return e.next()
+}, "vouchers", "warranties", "subscriptions", "documents")
+onRecordUpdateRequest((e) => {
+  require(`${__hooks}/lib/households.js`).guardUpload(e)
+  return e.next()
+}, "vouchers", "warranties", "subscriptions", "documents")
+
+// ---------- Invites (admin creates, the invitee accepts on #/join/<token>) ----------
+
+routerAdd("POST", "/api/invites", (e) => {
+  require(`${__hooks}/lib/admin.js`).requireAdmin(e)
+  return e.json(200, require(`${__hooks}/lib/invites.js`).create(e.app, e.auth, e.requestInfo().body))
+}, $apis.requireAuth("users"))
+
+routerAdd("GET", "/api/invites", (e) => {
+  require(`${__hooks}/lib/admin.js`).requireAdmin(e)
+  return e.json(200, { items: require(`${__hooks}/lib/invites.js`).list(e.app) })
+}, $apis.requireAuth("users"))
+
+routerAdd("POST", "/api/invites/{id}/revoke", (e) => {
+  require(`${__hooks}/lib/admin.js`).requireAdmin(e)
+  try { require(`${__hooks}/lib/invites.js`).revoke(e.app, e.request.pathValue("id")) } catch (_) { throw new NotFoundError("not found") }
+  return e.noContent(204)
+}, $apis.requireAuth("users"))
+
+// Public (rate limited under /api/invites/). The token travels in the body, never in a URL.
+routerAdd("POST", "/api/invites/check", (e) => {
+  return e.json(200, require(`${__hooks}/lib/invites.js`).check(e.app, e.requestInfo().body.token))
+})
+
+routerAdd("POST", "/api/invites/accept", (e) => {
+  return e.json(200, require(`${__hooks}/lib/invites.js`).accept(e.app, e.requestInfo().body))
+})
+
+// ---------- Admin: users ----------
+
+routerAdd("GET", "/api/admin/users", (e) => {
+  const a = require(`${__hooks}/lib/admin.js`)
+  a.requireAdmin(e)
+  return e.json(200, { items: a.listUsers(e.app) })
+}, $apis.requireAuth("users"))
+
+routerAdd("POST", "/api/admin/users/{id}/disable", (e) => {
+  const a = require(`${__hooks}/lib/admin.js`)
+  a.requireAdmin(e)
+  return e.json(200, a.setDisabled(e.app, e.auth, e.request.pathValue("id"), true))
+}, $apis.requireAuth("users"))
+
+routerAdd("POST", "/api/admin/users/{id}/enable", (e) => {
+  const a = require(`${__hooks}/lib/admin.js`)
+  a.requireAdmin(e)
+  return e.json(200, a.setDisabled(e.app, e.auth, e.request.pathValue("id"), false))
+}, $apis.requireAuth("users"))
+
+routerAdd("GET", "/api/admin/users/{id}/removal", (e) => {
+  const a = require(`${__hooks}/lib/admin.js`)
+  a.requireAdmin(e)
+  return e.json(200, a.publicPlan(a.removalPlan(e.app, e.auth, e.request.pathValue("id"))))
+}, $apis.requireAuth("users"))
+
+routerAdd("POST", "/api/admin/users/{id}/remove", (e) => {
+  const a = require(`${__hooks}/lib/admin.js`)
+  a.requireAdmin(e)
+  return e.json(200, a.remove(e.app, e.auth, e.request.pathValue("id"), e.requestInfo().body.confirm))
+}, $apis.requireAuth("users"))
+
 // ---------- Who am I ----------
 
 routerAdd("GET", "/api/me", (e) => {
@@ -274,6 +351,10 @@ routerAdd("GET", "/api/me", (e) => {
     is_admin: e.auth.getBool("is_admin"),
     notify_email: e.auth.getBool("notify_email"),
     household: { id: hh, members },
+    storage: (() => {
+      const h = require(`${__hooks}/lib/households.js`)
+      return { used_mb: Math.round(h.storageUsed(e.app, hh) / 1048576 * 10) / 10, cap_mb: h.storageCapMB(e.app, hh) }
+    })(),
   })
 }, $apis.requireAuth("users"))
 

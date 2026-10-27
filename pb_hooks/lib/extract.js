@@ -54,9 +54,16 @@ function handle(e) {
   }
   const payload = text ? { text } : { media_type: body.media_type, data: body.data }
 
+  // One shared free Gemini quota: a daily cap for the whole app, so no single household can use it up. Admins are exempt.
+  if (!e.auth.getBool("is_admin")) {
+    const globalCap = Number($os.getenv("GLOBAL_EXTRACT_DAILY_CAP")) || 200
+    let total = 0
+    for (const c of e.app.findRecordsByFilter("usage_counters", "day = {:d}", "", 100000, 0, { d: today() })) total += c.getInt("extractions")
+    if (total >= globalCap) throw new TooManyRequestsError("המכסה היומית של קריאה אוטומטית לכל המשתמשים נגמרה. אפשר למלא ידנית, או לנסות שוב מחר.")
+  }
   const q = quotaFor(e.app, e.auth.id)
   if (q.used >= q.cap) {
-    throw new TooManyRequestsError(`הגעת למכסה היומית (${q.cap} קריאות). אפשר להפעיל מצב העלאה מרובה בהגדרות.`)
+    throw new TooManyRequestsError(`הגעת למכסה היומית (${q.cap} קריאות). אפשר למלא ידנית, או לנסות שוב מחר.`)
   }
   countExtraction(e.app, e.auth.id)
 
