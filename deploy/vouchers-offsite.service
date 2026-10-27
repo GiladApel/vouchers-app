@@ -1,0 +1,7 @@
+[Unit]
+Description=Vouchers weekly encrypted offsite backup
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/vouchers/deploy/offsite-backup.sh

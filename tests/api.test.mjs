@@ -639,6 +639,40 @@ for (const bad of ["..%2Fdata.db", "evil.txt", "a%2Fb.zip"]) {
   check(`backup download rejects ${bad}`, s === 400 || s === 404, `${s}`)
 }
 
+// --- M5: deploy backups rotate on their own; encrypted offsite copies (the host writes them into OFFSITE_DIR)
+check("backup create: unknown kind rejected", (await internal("POST", "/api/internal/backup/create", { kind: "../x" })).s === 400)
+const pre = []
+for (let i = 0; i < 4; i++) {
+  pre.push((await internal("POST", "/api/internal/backup/create", { kind: "predeploy" })).j?.name)
+  await sleep(1100)
+}
+check("predeploy backup gets its own prefix", pre.every((n) => /^predeploy_\d{14}\.zip$/.test(n)), JSON.stringify(pre))
+check("predeploy rotation keeps its last 3 and leaves weekly ones alone",
+  (await fetch(B + `/api/internal/backup/${pre[0]}`, { headers: hdr })).status === 404 && (await fetch(B + `/api/internal/backup/${pre[1]}`, { headers: hdr })).status === 200 &&
+  (await fetch(B + `/api/internal/backup/${names[3]}`, { headers: hdr })).status === 200)
+
+const { mkdirSync, writeFileSync } = await import("node:fs")
+const OFF = process.env.OFFSITE_DIR
+check("OFFSITE_DIR is set for the test run", Boolean(OFF))
+mkdirSync(OFF, { recursive: true })
+const stampOf = (d) => d.toISOString().replace(/\D/g, "").slice(0, 14)
+check("offsite latest: no secret rejected", (await fetch(B + "/api/internal/backup/offsite/latest")).status === 401)
+check("offsite download: no secret rejected", (await fetch(B + "/api/internal/backup/offsite/vouchers-weekly_20260101000000.zip.gpg")).status === 401)
+check("offsite latest: 404 when there is none", (await internal("GET", "/api/internal/backup/offsite/latest")).s === 404)
+writeFileSync(`${OFF}/vouchers-weekly_${stampOf(new Date(Date.now() - 3 * 864e5))}.zip.gpg`, "old")
+check("offsite latest: 404 when the newest is older than 24 hours", (await internal("GET", "/api/internal/backup/offsite/latest")).s === 404)
+const freshName = `vouchers-weekly_${stampOf(new Date(Date.now() - 3600e3))}.zip.gpg`
+writeFileSync(`${OFF}/${freshName}`, Buffer.alloc(2048, 7))
+writeFileSync(`${OFF}/notes.txt`, "ignored")
+const latest = await internal("GET", "/api/internal/backup/offsite/latest")
+check("offsite latest: the fresh one, with its size", latest.s === 200 && latest.j.name === freshName && latest.j.size === 2048 && latest.j.size_mb === 0, JSON.stringify(latest.j))
+const offDl = await fetch(B + `/api/internal/backup/offsite/${freshName}`, { headers: hdr })
+check("offsite download serves the file", offDl.status === 200 && (await offDl.arrayBuffer()).byteLength === 2048)
+for (const bad of ["notes.txt", "..%2F..%2Fpb_data%2Fdata.db", "vouchers-weekly_1.zip.gpg"]) {
+  const s = (await fetch(B + `/api/internal/backup/offsite/${bad}`, { headers: hdr })).status
+  check(`offsite download rejects ${bad}`, s === 400 || s === 404, `${s}`)
+}
+
 // ===================== Multi-user M1: households and isolation =====================
 // A and B share a household (set up at the top); C is alone in another one.
 const asUser = (id) => call("GET", `/api/collections/users/records/${id}`, { token: admin })

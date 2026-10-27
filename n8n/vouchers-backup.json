@@ -128,8 +128,8 @@
       }
     },
     {
-      "id": "create",
-      "name": "Create backup",
+      "id": "latest",
+      "name": "Latest encrypted backup",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
@@ -137,12 +137,12 @@
         0
       ],
       "parameters": {
-        "method": "POST",
-        "url": "http://pocketbase:8090/api/internal/backup/create",
+        "method": "GET",
+        "url": "http://pocketbase:8090/api/internal/backup/offsite/latest",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {
-          "timeout": 300000
+          "timeout": 20000
         }
       },
       "credentials": {
@@ -163,7 +163,7 @@
       ],
       "parameters": {
         "method": "GET",
-        "url": "={{ 'http://pocketbase:8090/api/internal/backup/' + $json.name }}",
+        "url": "={{ 'http://pocketbase:8090/api/internal/backup/offsite/' + $json.name }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {
@@ -196,7 +196,7 @@
         "resource": "file",
         "operation": "upload",
         "inputDataFieldName": "data",
-        "name": "={{ 'vouchers-' + $('Create backup').first().json.name }}",
+        "name": "={{ $('Latest encrypted backup').first().json.name }}",
         "folderId": {
           "__rl": true,
           "mode": "id",
@@ -209,6 +209,52 @@
           "id": "WZLhXJrXSIfyZCbW",
           "name": "Google Drive account"
         }
+      }
+    },
+    {
+      "id": "size",
+      "name": "Backup too big?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $('Latest encrypted backup').first().json.size_mb }}",
+              "rightValue": 100,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "size-alert",
+      "name": "Size alert",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        0
+      ],
+      "parameters": {
+        "errorMessage": "={{ 'Backup uploaded, but it is ' + $('Latest encrypted backup').first().json.size_mb + ' MB (alert above 100 MB). Check disk and household storage.' }}"
       }
     }
   ],
@@ -268,14 +314,14 @@
       "main": [
         [
           {
-            "node": "Create backup",
+            "node": "Latest encrypted backup",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Create backup": {
+    "Latest encrypted backup": {
       "main": [
         [
           {
@@ -295,6 +341,29 @@
             "index": 0
           }
         ]
+      ]
+    },
+    "Upload to Drive": {
+      "main": [
+        [
+          {
+            "node": "Backup too big?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Backup too big?": {
+      "main": [
+        [
+          {
+            "node": "Size alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
       ]
     }
   },

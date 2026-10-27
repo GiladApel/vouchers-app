@@ -161,10 +161,12 @@ const ERROR_WORKFLOW_ID = "2yRLeLChZZmvhyoS" // existing generic handler: emails
 alerts.settings.errorWorkflow = ERROR_WORKFLOW_ID
 writeFileSync(new URL("vouchers-alerts.json", dir), JSON.stringify(alerts, null, 2) + "\n")
 
-// Weekly offsite backup: PocketBase zips itself, n8n copies the zip to Google Drive.
+// Weekly offsite backup: the host encrypts a fresh PocketBase backup at 03:45 (deploy/offsite-backup.sh); n8n only
+// ever handles that ciphertext. It downloads the newest one (404 if none from the last 24 h fails the run) and uploads it.
 const DRIVE = { googleDriveOAuth2Api: { id: "WZLhXJrXSIfyZCbW", name: "Google Drive account" } }
 const FOLDER_NAME = "Vouchers backups"
-const BACKUP = "http://pocketbase:8090/api/internal/backup"
+const BACKUP = "http://pocketbase:8090/api/internal/backup/offsite"
+const BACKUP_ALERT_MB = 100 // the run fails (error email) after uploading a backup bigger than this
 
 const backup = {
   name: "Vouchers — Weekly Drive backup",
@@ -215,13 +217,13 @@ const backup = {
       parameters: { jsCode: "return [{ json: { folderId: $input.first().json.id } }]" },
     },
     {
-      id: "create", name: "Create backup", type: "n8n-nodes-base.httpRequest", typeVersion: 4.2, position: [1100, 0],
+      id: "latest", name: "Latest encrypted backup", type: "n8n-nodes-base.httpRequest", typeVersion: 4.2, position: [1100, 0],
       parameters: {
-        method: "POST",
-        url: BACKUP + "/create",
+        method: "GET",
+        url: BACKUP + "/latest",
         authentication: "genericCredentialType",
         genericAuthType: "httpHeaderAuth",
-        options: { timeout: 300000 },
+        options: { timeout: 20000 },
       },
       credentials: SECRET_CREDENTIAL,
     },
@@ -242,11 +244,26 @@ const backup = {
         resource: "file",
         operation: "upload",
         inputDataFieldName: "data",
-        name: "={{ 'vouchers-' + $('Create backup').first().json.name }}",
+        name: "={{ $('Latest encrypted backup').first().json.name }}",
         folderId: { __rl: true, mode: "id", value: "={{ $('Folder id').first().json.folderId }}" },
         options: {},
       },
       credentials: DRIVE,
+    },
+    {
+      id: "size", name: "Backup too big?", type: "n8n-nodes-base.if", typeVersion: 2.2, position: [1760, 0],
+      parameters: {
+        conditions: {
+          options: { caseSensitive: true, leftValue: "", typeValidation: "strict", version: 2 },
+          conditions: [{ id: "c1", leftValue: "={{ $('Latest encrypted backup').first().json.size_mb }}", rightValue: BACKUP_ALERT_MB, operator: { type: "number", operation: "gt" } }],
+          combinator: "and",
+        },
+        options: {},
+      },
+    },
+    {
+      id: "size-alert", name: "Size alert", type: "n8n-nodes-base.stopAndError", typeVersion: 1, position: [1980, 0],
+      parameters: { errorMessage: `={{ 'Backup uploaded, but it is ' + $('Latest encrypted backup').first().json.size_mb + ' MB (alert above ${BACKUP_ALERT_MB} MB). Check disk and household storage.' }}` },
     },
   ],
   connections: {
@@ -254,9 +271,11 @@ const backup = {
     "Find folder": { main: [[{ node: "Folder exists?", type: "main", index: 0 }]] },
     "Folder exists?": { main: [[{ node: "Folder id", type: "main", index: 0 }], [{ node: "Create folder", type: "main", index: 0 }]] },
     "Create folder": { main: [[{ node: "Folder id", type: "main", index: 0 }]] },
-    "Folder id": { main: [[{ node: "Create backup", type: "main", index: 0 }]] },
-    "Create backup": { main: [[{ node: "Download backup", type: "main", index: 0 }]] },
+    "Folder id": { main: [[{ node: "Latest encrypted backup", type: "main", index: 0 }]] },
+    "Latest encrypted backup": { main: [[{ node: "Download backup", type: "main", index: 0 }]] },
     "Download backup": { main: [[{ node: "Upload to Drive", type: "main", index: 0 }]] },
+    "Upload to Drive": { main: [[{ node: "Backup too big?", type: "main", index: 0 }]] },
+    "Backup too big?": { main: [[{ node: "Size alert", type: "main", index: 0 }], []] },
   },
   settings: {
     executionOrder: "v1", timezone: "Asia/Jerusalem", saveDataErrorExecution: "all", saveDataSuccessExecution: "none",

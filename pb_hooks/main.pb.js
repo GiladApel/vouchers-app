@@ -412,19 +412,22 @@ routerAdd("GET", "/api/export", (e) => {
 
 routerAdd("POST", "/api/import", (e) => require(`${__hooks}/lib/backup-json.js`).importData(e), $apis.requireAuth("users"))
 
-// Weekly offsite backup, driven by n8n: create a fresh backup, then download it by name.
+// Fresh backup on demand: `weekly` (default) feeds the encrypted offsite copy (deploy/offsite-backup.sh), `predeploy`
+// is taken before each deploy. Each kind keeps its own last 3 files; the daily auto-backups are rotated by PocketBase.
 routerAdd("POST", "/api/internal/backup/create", (e) => {
   const secret = $os.getenv("N8N_WEBHOOK_SECRET")
   if (!secret || e.request.header.get("X-Webhook-Secret") !== secret) throw new UnauthorizedError("unauthorized")
 
+  const kind = String(e.requestInfo().body.kind || "weekly")
+  if (kind !== "weekly" && kind !== "predeploy") throw new BadRequestError("kind must be weekly or predeploy")
   const dir = $app.dataDir() + "/backups"
   const stamp = new DateTime().string().replace(/\D/g, "").slice(0, 14)
-  const name = `weekly_${stamp}.zip`
+  const name = `${kind}_${stamp}.zip`
   $app.createBackup(new Context(), name)
 
-  // Keep the last 3 weekly files here; the daily auto-backups are rotated by PocketBase itself.
-  const weekly = $os.readDir(dir).map((f) => f.name()).filter((n) => /^weekly_\d{14}\.zip$/.test(n)).sort().reverse()
-  for (const old of weekly.slice(3)) {
+  const re = new RegExp(`^${kind}_\\d{14}\\.zip$`)
+  const same = $os.readDir(dir).map((f) => f.name()).filter((n) => re.test(n)).sort().reverse()
+  for (const old of same.slice(3)) {
     $os.remove(`${dir}/${old}`)
     try { $os.remove(`${dir}/${old}.attrs`) } catch (_) {}
   }
@@ -439,6 +442,33 @@ routerAdd("GET", "/api/internal/backup/{name}", (e) => {
   const name = e.request.pathValue("name")
   if (!/^[A-Za-z0-9@_.-]+\.zip$/.test(name) || name.includes("..")) throw new BadRequestError("bad name")
   return e.fileFS($os.dirFS($app.dataDir() + "/backups"), name)
+})
+
+// Encrypted offsite copies, written by the host (deploy/offsite-backup.sh) into a read-only mount; n8n uploads them to
+// Drive. PocketBase never sees the key. `latest` is 404 unless one was made in the last 24 hours, so a failed host run
+// fails the n8n run instead of uploading last week's file again. (Handlers can't see top-level constants, hence the repeated regex.)
+routerAdd("GET", "/api/internal/backup/offsite/latest", (e) => {
+  const secret = $os.getenv("N8N_WEBHOOK_SECRET")
+  if (!secret || e.request.header.get("X-Webhook-Secret") !== secret) throw new UnauthorizedError("unauthorized")
+
+  const dir = $os.getenv("OFFSITE_DIR") || "/pb/offsite"
+  let names = []
+  try { names = $os.readDir(dir).map((f) => f.name()).filter((n) => /^vouchers-weekly_\d{14}\.zip\.gpg$/.test(n)).sort() } catch (_) {}
+  const name = names[names.length - 1]
+  const s = name ? name.match(/(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/) : null
+  const age = s ? Date.now() - Date.parse(`${s[1]}-${s[2]}-${s[3]}T${s[4]}:${s[5]}:${s[6]}Z`) : Infinity
+  if (age > 24 * 3600e3) throw new NotFoundError("no encrypted backup from the last 24 hours")
+  const size = $os.stat(`${dir}/${name}`).size()
+  return e.json(200, { name, size, size_mb: Math.round(size / 1048576 * 10) / 10 })
+})
+
+routerAdd("GET", "/api/internal/backup/offsite/{name}", (e) => {
+  const secret = $os.getenv("N8N_WEBHOOK_SECRET")
+  if (!secret || e.request.header.get("X-Webhook-Secret") !== secret) throw new UnauthorizedError("unauthorized")
+
+  const name = e.request.pathValue("name")
+  if (!/^vouchers-weekly_\d{14}\.zip\.gpg$/.test(name)) throw new BadRequestError("bad name")
+  return e.fileFS($os.dirFS($os.getenv("OFFSITE_DIR") || "/pb/offsite"), name)
 })
 
 routerAdd("POST", "/api/vouchers/{id}/balance", (e) => {
