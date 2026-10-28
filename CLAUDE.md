@@ -50,7 +50,7 @@ Credentials (by name/ID): "Vouchers webhook secret" BFsnGgHn5JSjnyB0 (Header Aut
 - Browser tests use puppeteer-core with Edge (`npm i` outside the repo); if Edge refuses to launch headless, set `EDGE_PATH` to Chrome's `chrome.exe`.
 
 ## Deploy
-Frontend: `scp -r pb_public/. do-server:/opt/vouchers/pb_public/` (no restart). Hooks/migrations: scp then `docker restart vouchers-pb`. Before a risky frontend change, copy the live `pb_public` to a `.bak` folder and tag git. Git: `master` = deployed state, tags `v1.0-deployed` … `v1.6-phase4`, `v2.0-m1-households`, `v2.1-m2-privacy`, `v2.2-m3-invites`, `v2.3-m4-digests`, `v2.4-m5-backups`, `v2.5-guide`, `v2.6-menu`, `v2.7-multi-file-docs`, `v2.8-doc-files-grid`; remote is the private repo GiladApel/vouchers-app.
+Frontend: `scp -r pb_public/. do-server:/opt/vouchers/pb_public/` (no restart). Hooks/migrations: scp then `docker restart vouchers-pb`. Before a risky frontend change, copy the live `pb_public` to a `.bak` folder and tag git. Git: `master` = deployed state, tags `v1.0-deployed` … `v1.6-phase4`, `v2.0-m1-households`, `v2.1-m2-privacy`, `v2.2-m3-invites`, `v2.3-m4-digests`, `v2.4-m5-backups`, `v2.5-guide`, `v2.6-menu`, `v2.7-multi-file-docs`, `v2.8-doc-files-grid`, `v2.9-consent-text`; remote is the private repo GiladApel/vouchers-app.
 
 ## Gotchas
 - Cloudflare rewrites `Cache-Control` on static files to 4h, so `sw.js` fetches with `cache: "no-cache"`; keep that. Bump the `CACHE` version in `sw.js` when the shell file list changes.
