@@ -75,12 +75,13 @@ export const updateAlertRule = (id, data) => pb.collection("alert_rules").update
 export const exportData = () => pb.send("/api/export", { method: "GET" })
 export const importData = (data, dryRun) => pb.send("/api/import", { method: "POST", body: { dry_run: dryRun, data } })
 
-// Every file of a multi-file field (documents), in their saved order, with one token for all.
+// Every file of a multi-file field (documents), in their saved order, with one token for all. `thumb` is a small
+// square preview (sizes are listed on the field in migration 1772000000); PDFs have no thumbnail.
 export async function fileUrls(record, field) {
   const names = [].concat(record[field] || [])
   if (!names.length) return []
   const token = await pb.files.getToken()
-  return names.map((name) => ({ name, url: pb.files.getURL(record, name, { token }) }))
+  return names.map((name) => ({ name, url: pb.files.getURL(record, name, { token }), thumb: pb.files.getURL(record, name, { token, thumb: "400x400" }) }))
 }
 
 export async function fileUrl(record, field = "image", thumb) {

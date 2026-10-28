@@ -35,6 +35,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
   const [existing, setExisting] = useState([])
   // Modules with `multiFile` (documents, value = max files) attach extra files beside the first one.
   const [more, setMore] = useState([])
+  const [fileTitles, setFileTitles] = useState([]) // by position in [prepared, ...more]; saved after create (names are server-made)
   const fileRef = useRef()
   const cameraRef = useRef()
   const moreRef = useRef()
@@ -198,7 +199,12 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
       const body = { ...data }
       if (module.extraction) body.extraction = ai || null
       if (prepared) body[module.fileField || "image"] = module.multiFile ? [prepared.file, ...more.map((p) => p.file)] : prepared.file
-      const saved = await api.createItem(module.collection, body)
+      let saved = await api.createItem(module.collection, body)
+      if (module.fileTitlesField && fileTitles.some((t) => t?.trim())) {
+        const names = [].concat(saved[module.fileField])
+        const titles = Object.fromEntries(names.map((n, i) => [n, (fileTitles[i] || "").trim().slice(0, 80)]).filter(([, t]) => t))
+        saved = await api.updateItem(module.collection, saved.id, { [module.fileTitlesField]: titles })
+      }
       toast(module.savedToast || "נשמר")
       next(saved.id)
     } catch (err) {
@@ -277,8 +283,13 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
       <div class="muted small">קבצים מצורפים (${1 + more.length})</div>
       <ul class="file-list">
         ${[prepared, ...more].map((p, i) => html`<li key=${i}>
-          <span>${isPdf(p.file) ? "📄" : "🖼️"} <bdi>${p.file.name}</bdi></span>
-          ${i > 0 && html`<button type="button" class="ghost small" aria-label="הסרת הקובץ" onClick=${() => setMore((m) => m.filter((_, j) => j !== i - 1))}><${Icon} name="trash" size=${16} /></button>`}
+          <span class="file-name">${isPdf(p.file) ? "📄" : "🖼️"} <bdi>${p.file.name}</bdi></span>
+          ${module.fileTitlesField && html`<input class="file-title-input" placeholder="כותרת (לא חובה)" maxlength="80" value=${fileTitles[i] || ""}
+            onInput=${(e) => setFileTitles((t) => { const n = [...t]; n[i] = e.target.value; return n })} />`}
+          ${i > 0 && html`<button type="button" class="ghost small" aria-label="הסרת הקובץ" onClick=${() => {
+            setMore((m) => m.filter((_, j) => j !== i - 1))
+            setFileTitles((t) => t.filter((_, j) => j !== i))
+          }}><${Icon} name="trash" size=${16} /></button>`}
         </li>`)}
       </ul>
       ${1 + more.length < module.multiFile && html`<div class="actions">

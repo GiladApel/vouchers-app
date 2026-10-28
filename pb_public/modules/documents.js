@@ -1,5 +1,5 @@
 import { h } from "../vendor/preact.mjs"
-import { useEffect, useMemo, useRef, useState } from "../vendor/hooks.mjs"
+import { useEffect, useMemo, useState } from "../vendor/hooks.mjs"
 import htm from "../vendor/htm.mjs"
 import * as api from "../core/api.js"
 import { Icon, Avatar, toast, storeColor } from "../core/ui.js"
@@ -8,13 +8,12 @@ import { go } from "../core/router.js"
 import { getMe, VISIBILITY } from "../core/me.js"
 import { ItemForm } from "../components/ItemForm.js"
 import { fmtDate, daysLeft, dateOnly, toPbDate } from "../core/util.js"
-import { prepare } from "../core/upload.js"
+import { DocFiles, MAX_FILES } from "../components/DocFiles.js"
 
 const html = htm.bind(h)
 const COLLECTION = "documents"
 const LIST = "/m/documents"
 const SOON_DAYS = 60
-const MAX_FILES = 10 // matches maxSelect of documents.file (migration 1771000000)
 const detailPath = (id) => `/m/documents/${id}`
 
 // Documents are never sent to any AI provider: this module has `extraction: null`, so the add flow is file + manual form.
@@ -190,19 +189,14 @@ function DocCard({ d }) {
 function Detail({ id }) {
   const [d, setD] = useState(null)
   const [loadError, setLoadError] = useState("")
-  const [files, setFiles] = useState([])
   const [editing, setEditing] = useState(false)
   const [form, setForm] = useState(EMPTY)
   const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
-  const addRef = useRef()
-  const cameraRef = useRef()
   const names = d ? [].concat(d.file || []) : []
 
   useEffect(() => {
     api.getItem(COLLECTION, id).then(setD).catch((err) => setLoadError(api.errorMessage(err)))
   }, [id])
-  useEffect(() => { if (d) api.fileUrls(d, "file").then(setFiles).catch(() => {}) }, [names.join()])
 
   if (loadError) return html`<main key="detail-err"><a class="ghost" href=${"#" + LIST}><${Icon} name="back" size=${18} />חזרה</a><p class="error">${loadError}</p></main>`
   if (!d) return html`<main key="detail-load"><div class="skeleton" style="height:210px;margin-top:56px"></div></main>`
@@ -231,41 +225,6 @@ function Detail({ id }) {
       setError(api.errorMessage(err))
     }
   }
-
-  async function changeFiles(data, message) {
-    setError("")
-    setBusy(true)
-    try {
-      setD(await api.updateItem(COLLECTION, id, data))
-      if (message) toast(message)
-    } catch (err) {
-      setError(api.errorMessage(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function addFiles(list) {
-    const picked = [...(list || [])]
-    if (!picked.length) return
-    if (names.length + picked.length > MAX_FILES) return setError(`אפשר לצרף עד ${MAX_FILES} קבצים למסמך`)
-    try {
-      const ready = []
-      for (const f of picked) ready.push((await prepare(f)).file)
-      await changeFiles({ "file+": ready }, ready.length > 1 ? "הקבצים נוספו" : "הקובץ נוסף")
-    } catch (err) {
-      setError(api.errorMessage(err))
-    }
-  }
-
-  // Sending the existing names in a new order is how PocketBase reorders a multi-file field.
-  function move(i, by) {
-    const next = [...names]
-    ;[next[i], next[i + by]] = [next[i + by], next[i]]
-    changeFiles({ file: next })
-  }
-
-  const removeFile = (name) => confirm("למחוק את הקובץ הזה מהמסמך?") && changeFiles({ "file-": [name] }, "הקובץ נמחק")
 
   async function remove() {
     if (!confirm(`למחוק את ${d.title}? ${names.length > 1 ? "כל הקבצים שלו יימחקו" : "הקובץ יימחק"} ואי אפשר לבטל.`)) return
@@ -315,25 +274,7 @@ function Detail({ id }) {
 
     ${d.notes && html`<section class="card"><div class="muted small">הערות</div><p class="pre">${d.notes}</p></section>`}
 
-    ${files.length > 0 && html`<section class="card">
-      <div class="muted small">${files.length > 1 ? `הקבצים (${files.length})` : "הקובץ"}</div>
-      ${files.map((f, i) => html`<div class="doc-file" key=${f.name}>
-        ${f.name.toLowerCase().endsWith(".pdf")
-          ? html`<a class="button primary block" href=${f.url} target="_blank" rel="noopener">📄 פתיחת ה-PDF${files.length > 1 ? ` (${i + 1})` : ""}</a>`
-          : html`<a href=${f.url} target="_blank" rel="noopener"><img class="preview" src=${f.url} alt=${`${d.title} ${i + 1}`} /></a>`}
-        ${files.length > 1 && html`<div class="file-actions">
-          <button class="ghost small" disabled=${busy || i === 0} aria-label="להזיז למעלה" onClick=${() => move(i, -1)}>↑</button>
-          <button class="ghost small" disabled=${busy || i === files.length - 1} aria-label="להזיז למטה" onClick=${() => move(i, 1)}>↓</button>
-          <button class="ghost small" disabled=${busy} aria-label="מחיקת הקובץ" onClick=${() => removeFile(f.name)}><${Icon} name="trash" size=${16} /></button>
-        </div>`}
-      </div>`)}
-      ${files.length < MAX_FILES && html`<div class="actions">
-        <button class="small" disabled=${busy} onClick=${() => cameraRef.current.click()}><${Icon} name="camera" size=${16} />צילום נוסף</button>
-        <button class="small" disabled=${busy} onClick=${() => addRef.current.click()}><${Icon} name="plus" size=${16} />קובץ נוסף</button>
-      </div>`}
-      <input ref=${cameraRef} type="file" accept="image/*" capture="environment" hidden onChange=${(e) => { addFiles(e.target.files); e.target.value = "" }} />
-      <input ref=${addRef} type="file" accept="image/*,application/pdf" multiple hidden onChange=${(e) => { addFiles(e.target.files); e.target.value = "" }} />
-    </section>`}
+    <${DocFiles} doc=${d} onChange=${setD} />
 
     ${error && html`<p class="error">${error}</p>`}
     <div class="actions">
@@ -356,6 +297,7 @@ export const documents = {
   fileField: "file",
   fileRequired: true,
   multiFile: MAX_FILES,
+  fileTitlesField: "file_titles",
   fields: FIELDS,
   empty: EMPTY,
   toForm,
