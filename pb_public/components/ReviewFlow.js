@@ -33,8 +33,12 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
   const [pastedText, setPastedText] = useState("")
   const [textDraft, setTextDraft] = useState("")
   const [existing, setExisting] = useState([])
+  // Modules with `multiFile` (documents, value = max files) attach extra files beside the first one.
+  const [more, setMore] = useState([])
   const fileRef = useRef()
   const cameraRef = useRef()
+  const moreRef = useRef()
+  const moreCameraRef = useRef()
   const applyDecoded = module.applyDecoded || ((f) => f)
   const listPath = module.listPath || "/"
 
@@ -113,6 +117,27 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
     }
   }
 
+  async function handleFiles(list) {
+    const files = [...(list || [])]
+    if (!files.length) return
+    await handleFile(files[0])
+    if (files.length > 1) await addMore(files.slice(1))
+  }
+
+  async function addMore(list) {
+    const files = [...(list || [])]
+    if (!files.length) return
+    setError("")
+    if (1 + more.length + files.length > module.multiFile) return setError(`אפשר לצרף עד ${module.multiFile} קבצים`)
+    try {
+      const ready = []
+      for (const f of files) ready.push(await prepare(f))
+      setMore((m) => [...m, ...ready])
+    } catch (err) {
+      setError(api.errorMessage(err))
+    }
+  }
+
   // Wrong type picked by the classifier: re-run on the same file with the explicit module, no re-upload.
   async function switchType(type) {
     const m = modules.find((x) => x.type === type)
@@ -172,7 +197,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
       }
       const body = { ...data }
       if (module.extraction) body.extraction = ai || null
-      if (prepared) body[module.fileField || "image"] = prepared.file
+      if (prepared) body[module.fileField || "image"] = module.multiFile ? [prepared.file, ...more.map((p) => p.file)] : prepared.file
       const saved = await api.createItem(module.collection, body)
       toast(module.savedToast || "נשמר")
       next(saved.id)
@@ -226,7 +251,7 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
           </div>`}
       ${error && html`<p class="error">${error}</p>`}
       <input ref=${cameraRef} type="file" accept="image/*" capture="environment" hidden onChange=${(e) => handleFile(e.target.files[0])} />
-      <input ref=${fileRef} type="file" accept="image/*,application/pdf" hidden onChange=${(e) => handleFile(e.target.files[0])} />
+      <input ref=${fileRef} type="file" accept="image/*,application/pdf" multiple=${!!module.multiFile} hidden onChange=${(e) => handleFiles(e.target.files)} />
     </main>`
   }
 
@@ -248,6 +273,21 @@ export function ReviewFlow({ module: initial, auto = false, modules = [initial] 
 
     ${preview && html`<img class="preview" src=${preview} alt="הקובץ שהועלה" />`}
     ${prepared && !preview && html`<p class="muted small center">📄 PDF</p>`}
+    ${module.multiFile && prepared && html`<section class="card">
+      <div class="muted small">קבצים מצורפים (${1 + more.length})</div>
+      <ul class="file-list">
+        ${[prepared, ...more].map((p, i) => html`<li key=${i}>
+          <span>${isPdf(p.file) ? "📄" : "🖼️"} <bdi>${p.file.name}</bdi></span>
+          ${i > 0 && html`<button type="button" class="ghost small" aria-label="הסרת הקובץ" onClick=${() => setMore((m) => m.filter((_, j) => j !== i - 1))}><${Icon} name="trash" size=${16} /></button>`}
+        </li>`)}
+      </ul>
+      ${1 + more.length < module.multiFile && html`<div class="actions">
+        <button type="button" class="small" onClick=${() => moreCameraRef.current.click()}><${Icon} name="camera" size=${16} />צילום נוסף</button>
+        <button type="button" class="small" onClick=${() => moreRef.current.click()}><${Icon} name="plus" size=${16} />קובץ נוסף</button>
+      </div>`}
+      <input ref=${moreCameraRef} type="file" accept="image/*" capture="environment" hidden onChange=${(e) => { addMore(e.target.files); e.target.value = "" }} />
+      <input ref=${moreRef} type="file" accept="image/*,application/pdf" multiple hidden onChange=${(e) => { addMore(e.target.files); e.target.value = "" }} />
+    </section>`}
 
     ${module.extraction && result && !result.readable && html`<p class="notice warn">${{ ...ISSUE_TEXT, ...module.issueText }[result.issue] || "לא הצלחתי לקרוא את הקובץ. מלא ידנית."}</p>`}
     ${result?.readable && result.issue === "partial" && html`<p class="notice warn">חלק מהקובץ לא קריא. בדוק את השדות המסומנים.</p>`}

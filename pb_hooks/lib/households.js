@@ -47,8 +47,11 @@ const FILE_FIELDS = [["vouchers", "image"], ["warranties", "image"], ["subscript
 function storageUsed(app, householdId) {
   let bytes = 0
   for (const [col, field] of FILE_FIELDS) {
-    for (const r of app.findRecordsByFilter(col, `household = {:hh} && ${field} != ''`, "", 100000, 0, { hh: householdId })) {
-      try { bytes += $os.stat(`${app.dataDir()}/storage/${r.baseFilesPath()}/${r.getString(field)}`).size() } catch (_) {}
+    // getStringSlice covers single-file fields and documents' multi-file field alike.
+    for (const r of app.findRecordsByFilter(col, "household = {:hh}", "", 100000, 0, { hh: householdId })) {
+      for (const name of r.getStringSlice(field)) {
+        try { bytes += $os.stat(`${app.dataDir()}/storage/${r.baseFilesPath()}/${name}`).size() } catch (_) {}
+      }
     }
   }
   return bytes

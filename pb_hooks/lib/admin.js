@@ -47,7 +47,7 @@ function removalPlan(app, admin, id) {
       ? app.findRecordsByFilter(col, "household = {:hh}", "", 100000, 0, { hh })
       : app.findRecordsByFilter(col, "owner = {:id} && visibility = 'private'", "", 100000, 0, { id })
     del[col] = doomed.map((r) => r.id)
-    files += doomed.filter((r) => r.getString(field)).length
+    files += doomed.reduce((n, r) => n + r.getStringSlice(field).length, 0)
     keep[col] = sole ? [] : app.findRecordsByFilter(col, "owner = {:id} && visibility = 'shared'", "", 100000, 0, { id }).map((r) => r.id)
   }
   return {

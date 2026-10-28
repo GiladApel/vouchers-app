@@ -389,3 +389,9 @@ body:has(.overlay) .bottom-nav { display: none; }
 .menu a:hover, .menu button:hover { background: var(--accent-soft); }
 .menu button.danger-item { color: var(--danger); }
 .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+.file-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+.file-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.doc-file { margin-top: 10px; }
+.doc-file + .doc-file { padding-top: 10px; border-top: 1px solid var(--line); }
+.file-actions { display: flex; justify-content: flex-end; gap: 4px; margin-top: 4px; }
+.file-actions button { min-width: 40px; font-size: 1.05rem; }
