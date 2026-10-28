@@ -381,3 +381,11 @@ body:has(.overlay) .bottom-nav { display: none; }
 .guide summary::after { content: "+"; color: var(--muted); font-weight: 400; }
 .guide details[open] summary::after { content: "−"; }
 .guide details p { margin: 0 16px 12px; line-height: 1.6; color: var(--muted); }
+.menu-wrap { position: relative; display: inline-flex; }
+.icon-btn.on { background: var(--accent-soft); }
+.menu { position: absolute; top: 46px; left: 0; z-index: 30; min-width: 190px; padding: 6px; text-align: right; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .15); }
+.menu-email { padding: 8px 12px 10px; margin-bottom: 4px; color: var(--muted); font-size: .8rem; text-align: right; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.menu a, .menu button { display: flex; justify-content: flex-start; align-items: center; gap: 12px; width: 100%; padding: 12px; border: 0; border-radius: 10px; background: none; color: var(--text); font-weight: 500; text-decoration: none; }
+.menu a:hover, .menu button:hover { background: var(--accent-soft); }
+.menu button.danger-item { color: var(--danger); }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }

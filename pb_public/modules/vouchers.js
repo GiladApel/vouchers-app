@@ -4,6 +4,7 @@ import htm from "../vendor/htm.mjs"
 import * as api from "../core/api.js"
 import { Barcode, barcodeValue, hasBarcode } from "../core/barcode.js"
 import { Icon, Avatar, toast, storeColor } from "../core/ui.js"
+import { HeaderMenu } from "../components/HeaderMenu.js"
 import { go } from "../core/router.js"
 import { getMe, VISIBILITY } from "../core/me.js"
 import { ItemForm } from "../components/ItemForm.js"
@@ -144,8 +145,7 @@ function List() {
       <div class="brand-name"><span class="brand-logo"><${Icon} name="ticket" size=${20} /></span>השוברים שלי</div>
       <div>
         <a class="button primary add-circle" href="#/add?type=voucher" aria-label="שובר חדש"><${Icon} name="plus" size=${20} /></a>
-        <a class="ghost icon-btn button" href="#/settings" aria-label="הגדרות"><${Icon} name="sliders" size=${20} /></a>
-        <button class="ghost icon-btn" aria-label="יציאה" onClick=${() => confirm("להתנתק?") && api.logout()}><${Icon} name="logout" size=${20} /></button>
+        <${HeaderMenu} />
       </div>
     </div>
 

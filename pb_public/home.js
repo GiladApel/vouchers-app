@@ -5,6 +5,7 @@ import * as api from "./core/api.js"
 import { Icon, toast } from "./core/ui.js"
 import { money } from "./core/util.js"
 import { byType } from "./modules/index.js"
+import { HeaderMenu } from "./components/HeaderMenu.js"
 
 const html = htm.bind(h)
 
@@ -61,11 +62,7 @@ export function Home() {
   return html`<main key="home">
     <div class="brand">
       <div class="brand-name"><span class="brand-logo"><${Icon} name="home" size=${20} /></span>הבית שלי</div>
-      <div>
-        <a class="ghost icon-btn button" href="#/guide" aria-label="מדריך"><${Icon} name="help" size=${20} /></a>
-        <a class="ghost icon-btn button" href="#/settings" aria-label="הגדרות"><${Icon} name="sliders" size=${20} /></a>
-        <button class="ghost icon-btn" aria-label="יציאה" onClick=${() => confirm("להתנתק?") && api.logout()}><${Icon} name="logout" size=${20} /></button>
-      </div>
+      <${HeaderMenu} />
     </div>
 
     ${error && html`<p class="error">${error}</p>`}

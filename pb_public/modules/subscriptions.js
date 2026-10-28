@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "../vendor/hooks.mjs"
 import htm from "../vendor/htm.mjs"
 import * as api from "../core/api.js"
 import { Icon, Avatar, toast, storeColor } from "../core/ui.js"
+import { HeaderMenu } from "../components/HeaderMenu.js"
 import { go } from "../core/router.js"
 import { getMe, VISIBILITY } from "../core/me.js"
 import { ItemForm } from "../components/ItemForm.js"
@@ -175,7 +176,7 @@ function List() {
       <div class="brand-name"><span class="brand-logo"><${Icon} name="repeat" size=${20} /></span>מנויים</div>
       <div>
         <a class="button primary add-circle" href="#/add?type=subscription" aria-label="מנוי חדש"><${Icon} name="plus" size=${20} /></a>
-        <a class="ghost icon-btn button" href="#/settings" aria-label="הגדרות"><${Icon} name="sliders" size=${20} /></a>
+        <${HeaderMenu} />
       </div>
     </div>
 
