@@ -68,7 +68,7 @@ export function Join({ token }) {
       </label>
       ${!reset && html`<div class="notice small">
         צילומים של שוברים ומנויים נשלחים לקריאה אוטומטית ב-Google Gemini (שירות חינמי, ש-Google עשויה להשתמש בתוכן שלו לשיפור המודלים שלה).
-        מסמכים לא נשלחים לשום שירות AI. הנתונים נשמרים בשרת פרטי של מנהל האפליקציה ובגיבוי ב-Google Drive שלו.
+        מסמכים לא נשלחים לשום שירות AI. הנתונים נשמרים בשרת של האפליקציה ומגובים בגיבוי מוצפן.
         <label class="check"><input type="checkbox" checked=${consent} onChange=${(e) => setConsent(e.target.checked)} />קראתי ואני מסכים</label>
       </div>`}
       ${error && html`<p class="error">${error}</p>`}
