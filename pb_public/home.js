@@ -62,6 +62,7 @@ export function Home() {
     <div class="brand">
       <div class="brand-name"><span class="brand-logo"><${Icon} name="home" size=${20} /></span>הבית שלי</div>
       <div>
+        <a class="ghost icon-btn button" href="#/guide" aria-label="מדריך"><${Icon} name="help" size=${20} /></a>
         <a class="ghost icon-btn button" href="#/settings" aria-label="הגדרות"><${Icon} name="sliders" size=${20} /></a>
         <button class="ghost icon-btn" aria-label="יציאה" onClick=${() => confirm("להתנתק?") && api.logout()}><${Icon} name="logout" size=${20} /></button>
       </div>

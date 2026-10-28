@@ -8,6 +8,7 @@ import { ReviewFlow } from "./components/ReviewFlow.js"
 import { BottomNav } from "./components/BottomNav.js"
 import { MODULES, byRoute, byType } from "./modules/index.js"
 import { Settings } from "./settings.js"
+import { Guide } from "./guide.js"
 import { Home } from "./home.js"
 import { Join } from "./join.js"
 
@@ -27,10 +28,11 @@ function App() {
   return html`${authed ? screenFor(parts, query) : html`<${Login} />`}${nav && html`<${BottomNav} parts=${parts} />`}<${Toasts} />`
 }
 
-// Routes: #/ (home) · #/m/:route[/:id[/register]] · #/add[?type=] · #/settings. Legacy #/v/:id[/register] still works (old email links).
+// Routes: #/ (home) · #/m/:route[/:id[/register]] · #/add[?type=] · #/settings · #/guide. Legacy #/v/:id[/register] still works (old email links).
 function screenFor(parts, query) {
   const [page, a, b, c] = parts
   if (page === "settings") return html`<${Settings} />`
+  if (page === "guide") return html`<${Guide} />`
   if (page === "add") {
     const modules = MODULES.filter((m) => m.extraction)
     const module = byType(query.type)

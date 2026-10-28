@@ -960,8 +960,12 @@ const up1 = await upC()
 const up2 = await upC()
 check("storage cap: the first upload under the cap works, the next is refused with a message", up1.s === 200 && up2.s === 400 && /אחסון/.test(up2.j?.message || ""), JSON.stringify([up1.s, up2.s, up2.j]))
 check("storage cap: records without files are still allowed", (await call("POST", SCOL, { token: tokenC, body: { service: "C-nofile", amount: 1, cycle: "monthly", status: "active" } })).s === 200)
-check("storage cap: other households are not affected", (await mkd("A-after-cap")).s === 200)
+const aAfterCap = await mkd("A-after-cap")
+check("storage cap: other households are not affected", aAfterCap.s === 200)
 await call("PATCH", `/api/collections/households/records/${hhC}`, { token: admin, body: { storage_mb: 0 } })
+// The browser test runs on this database next and expects A's household to have only its own documents.
+await call("DELETE", `${DCOL}/${aAfterCap.j.id}`, { token })
+await call("DELETE", `${DCOL}/${up1.j.id}`, { token: tokenC })
 
 // remove a member who shares a household: private deleted, shared moves to the admin
 const jPriv = (await call("POST", "/api/collections/vouchers/records", { token: tokenJ2, body: { store: "J-private", currency: "ILS", amount: 5, balance: 5, visibility: "private", expires_at: plus(3) } })).j
